@@ -38,30 +38,34 @@ jobs:
           name: ${{ matrix.name }}
           path: dist/*.*z*
 
-  # RK3288-class tablets: Debian 12 armhf (glibc 2.36), cross-compiled against armhf WebKitGTK.
+  # RK3288-class tablets: Debian 12 armhf (glibc 2.36). Native build in an emulated armhf container: cross-compiling
+  # against armhf WebKitGTK is not installable on bookworm (gobject-introspection:armhf). Slow, but it works.
   armhf:
     runs-on: ubuntu-latest
-    container: debian:bookworm
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+      - name: Build (qemu)
+        # sources and cargo dirs on tmpfs: 32-bit cargo under qemu fails on the host fs's 64-bit inodes (EOVERFLOW)
         run: |
-          dpkg --add-architecture armhf && apt-get update
-          apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config gcc-arm-linux-gnueabihf libc6-dev:armhf \
-            libwebkit2gtk-4.1-dev:armhf libgtk-3-dev:armhf libudev-dev:armhf
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --target armv7-unknown-linux-gnueabihf
-      - name: Build
-        env:
-          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
-          CC_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-gcc
-          PKG_CONFIG_ALLOW_CROSS: '1'
-          PKG_CONFIG_PATH: /usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig
-          PKG_CONFIG_SYSROOT_DIR: /
-        run: . "$HOME/.cargo/env" && cargo build --release --target armv7-unknown-linux-gnueabihf
+          mkdir out
+          docker run --rm --platform linux/arm/v7 -v "$PWD:/src:ro" -v "$PWD/out:/out" \
+            --tmpfs /build:exec,size=10g --tmpfs /root:exec,size=4g debian:bookworm bash -euxc '
+              apt-get update
+              apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config \
+                libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+              . /root/.cargo/env
+              cp -r /src/. /build && cd /build
+              cargo build --release
+              cp target/release/bridge-browser /out/'
       - name: Package
         run: |
           N=bridge-browser-${{ github.ref_name }}-linux-armhf
-          mkdir -p "dist/$N" && cp README.md target/armv7-unknown-linux-gnueabihf/release/bridge-browser "dist/$N/"
+          mkdir -p "dist/$N" && cp README.md out/bridge-browser "dist/$N/"
           tar -czf "dist/$N.tar.gz" -C dist "$N"
       - uses: actions/upload-artifact@v4
         with:
