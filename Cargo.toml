@@ -1,6 +1,6 @@
 [package]
 name = "bridge-browser"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Kiosk web browser with a built-in device bridge (thermal printers, serial port, files, camera)"
 
@@ -28,3 +28,6 @@ libc = "0.2"
 opt-level = "s"
 lto = true
 strip = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

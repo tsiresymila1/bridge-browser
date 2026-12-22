@@ -1,0 +1,3 @@
+# Let the logged-in desktop user open USB printers and USB-serial adapters (the bridge no longer runs as root).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", TAG+="uaccess"
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*|ttyACM[0-9]*", TAG+="uaccess"

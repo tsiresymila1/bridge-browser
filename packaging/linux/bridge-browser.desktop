@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bridge Browser
+Comment=Web browser with printer, serial, file and camera access
+Exec=bridge-browser
+Icon=bridge-browser
+Terminal=false
+Categories=Utility;Network;WebBrowser;

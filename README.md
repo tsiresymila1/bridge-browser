@@ -18,25 +18,33 @@ InAppWebView host work unchanged.
 ## Run
 
 ```
-bridge-browser [URL] [--kiosk]
+bridge-browser [URL] [--kiosk]   # or start it from the app menu / Applications / Start menu
 ```
 
 - `URL` defaults to `URL=` in `$KIOSK_CONF` (`/etc/kiosk/kiosk.conf`), else the built-in test page.
-- `--kiosk`: borderless full screen.
+- Opens maximized to the screen's work area. `--kiosk`: full screen, no title bar.
+- The title bar follows the system light/dark setting.
 - Only pages of the start URL's origin may use the bridge. Add more with `BRIDGE_ORIGINS=https://a.example,https://b.example`.
 - Files live in `<data dir>/bridge-browser/files` (override with `BRIDGE_FILES_ROOT`); `..` is refused.
 - When the site's server cannot be reached, an offline page is shown and the site reloads by itself once it is back.
 
-## Downloads
+## Install
 
-Each `v*` tag builds Linux (x86_64, arm64, armhf), Windows (x86_64) and macOS (arm64) binaries and attaches them to
-the GitHub release.
+Download from the [Releases](https://github.com/tsiresymila1/bridge-browser/releases) page:
 
-Linux needs WebKitGTK 4.1 at runtime: `sudo apt install libwebkit2gtk-4.1-0`. Windows needs the WebView2 runtime
-(preinstalled on Windows 10/11). USB printers on Windows need the WinUSB driver (e.g. via Zadig).
+| System | File | Notes |
+|---|---|---|
+| Windows 10/11 (x64) | `BridgeBrowser-x.y.z-windows-x64-setup.exe` | Installs to Program Files with Start menu shortcut. WebView2 is preinstalled. USB printers need the WinUSB driver (e.g. via Zadig). |
+| macOS (Apple silicon) | `BridgeBrowser-x.y.z-macos-arm64.dmg` | Drag the app to Applications. Not notarized: first launch needs right-click → Open. |
+| Debian / Ubuntu (amd64, arm64) | `bridge-browser_x.y.z_<arch>.deb` | `sudo apt install ./bridge-browser_*.deb` (pulls WebKitGTK 4.1). |
+| Debian 12 armhf (tablets) | `bridge-browser_x.y.z_armhf.deb` | Same, on armhf. |
+
+On Linux, the `.deb` installs a udev rule so the desktop user can open USB printers and serial adapters without root.
 
 ## Build
 
 ```
 cargo build --release   # Linux: apt install libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev
 ```
+
+Packages are built by `packaging/` (`make-macos.sh`, `make-deb.sh`, `windows.iss`) from the workflow in `.github/workflows/release.yml`. Publish with a tag: `git tag v0.2.0 && git push origin v0.2.0`.

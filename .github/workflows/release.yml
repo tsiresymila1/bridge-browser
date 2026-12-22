@@ -1,45 +1,37 @@
 name: Release
 on:
   push:
-    tags: ['v*']   # only a tag builds: git tag v0.1.0 && git push origin v0.1.0
+    tags: ['v*']   # only a tag publishes: git tag v0.2.0 && git push origin v0.2.0
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build:
+  linux:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, name: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, name: linux-arm64 }
-          - { os: windows-latest, name: windows-x86_64 }
-          - { os: macos-latest, name: macos-arm64 }
+          - { os: ubuntu-22.04, deb: amd64 }
+          - { os: ubuntu-22.04-arm, deb: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev dpkg-dev
       - run: cargo test --release
       - run: cargo build --release
-      - name: Package
-        shell: bash
-        run: |
-          N=bridge-browser-${{ github.ref_name }}-${{ matrix.name }}
-          mkdir -p "dist/$N" && cp README.md "dist/$N/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/bridge-browser.exe "dist/$N/" && (cd dist && 7z a "$N.zip" "$N")
-          else
-            cp target/release/bridge-browser "dist/$N/" && tar -czf "dist/$N.tar.gz" -C dist "$N"
-          fi
+      - name: Debian package
+        run: packaging/make-deb.sh "${GITHUB_REF_NAME#v}" ${{ matrix.deb }} target/release/bridge-browser dist
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: dist/*.*z*
+          name: linux-${{ matrix.deb }}
+          path: dist/*.deb
 
-  # RK3288-class tablets: Debian 12 armhf (glibc 2.36). Native build in an emulated armhf container: cross-compiling
-  # against armhf WebKitGTK is not installable on bookworm (gobject-introspection:armhf). Slow, but it works.
+  # Old tablets (RK3288, Debian 12 armhf, glibc 2.36). Native build in an emulated armhf container: cross-compiling
+  # against armhf WebKitGTK is not installable on bookworm.
   armhf:
     runs-on: ubuntu-latest
     timeout-minutes: 300
@@ -48,34 +40,60 @@ jobs:
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm
-      - name: Build (qemu)
+      - name: Build and package (qemu)
         # sources and cargo dirs on tmpfs: 32-bit cargo under qemu fails on the host fs's 64-bit inodes (EOVERFLOW)
+        env:
+          VER: ${{ github.ref_name }}
         run: |
           mkdir out
-          docker run --rm --platform linux/arm/v7 -v "$PWD:/src:ro" -v "$PWD/out:/out" \
+          docker run --rm --platform linux/arm/v7 -e VER="${VER#v}" -v "$PWD:/src:ro" -v "$PWD/out:/out" \
             --tmpfs /build:exec,size=10g --tmpfs /root:exec,size=4g debian:bookworm bash -euxc '
               apt-get update
-              apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config \
+              apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config dpkg-dev \
                 libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev
               curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
               . /root/.cargo/env
               cp -r /src/. /build && cd /build
               cargo build --release
-              cp target/release/bridge-browser /out/'
-      - name: Package
-        run: |
-          N=bridge-browser-${{ github.ref_name }}-linux-armhf
-          mkdir -p "dist/$N" && cp README.md out/bridge-browser "dist/$N/"
-          tar -czf "dist/$N.tar.gz" -C dist "$N"
+              packaging/make-deb.sh "$VER" armhf target/release/bridge-browser /out'
       - uses: actions/upload-artifact@v4
         with:
           name: linux-armhf
-          path: dist/*.tar.gz
+          path: out/*.deb
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$ver" "/DSource=$PWD\target\release\bridge-browser.exe" "/DOut=$PWD\dist" packaging\windows.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Disk image
+        run: packaging/make-macos.sh "${GITHUB_REF_NAME#v}" target/release/bridge-browser dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*.dmg
 
   release:
-    needs: [build, armhf]
-    # armhf is best effort: a failure there must not hold back the other platforms
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [linux, armhf, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

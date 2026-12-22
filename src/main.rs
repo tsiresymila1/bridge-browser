@@ -219,8 +219,20 @@ fn main() -> wry::Result<()> {
     }));
     eprintln!("url: {url}\nallowed origins: {origins:?} (+ built-in pages)\nfiles: {}", ctx.files_root.display());
 
-    let mut window = WindowBuilder::new().with_title("Bridge browser");
-    if std::env::args().any(|a| a == "--kiosk") {
+    // Opens at the full size of the work area (maximized); --kiosk goes full screen without a title bar.
+    // Title bar colours follow the system light/dark setting (theme None = system), re-applied when it changes.
+    let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| {
+        let rgba = i.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
+    }).flatten();
+    let mut window = WindowBuilder::new()
+        .with_title("Bridge Browser")
+        .with_maximized(true)
+        .with_theme(None)
+        .with_window_icon(icon);
+    let kiosk = std::env::args().any(|a| a == "--kiosk");
+    if kiosk {
         window = window.with_fullscreen(Some(Fullscreen::Borderless(None))).with_decorations(false);
     }
     let window = window.build(&event_loop).expect("window");
@@ -289,6 +301,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::Js(js)) => { let _ = webview.evaluate_script(&js); }
             Event::UserEvent(UserEvent::Main(f)) => f(&webview),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => window.set_theme(None),
             _ => {}
         }
     });
