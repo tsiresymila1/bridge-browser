@@ -26,15 +26,18 @@ jobs:
           Get-ChildItem "$env:LOCALAPPDATA\Programs\Bridge Browser","$env:ProgramFiles\Bridge Browser" -ErrorAction SilentlyContinue
       - name: Dependencies (DLL imports)
         shell: pwsh
+        continue-on-error: true
         run: |
           $exe = @("$env:ProgramFiles\Bridge Browser\bridge-browser.exe","$env:LOCALAPPDATA\Programs\Bridge Browser\bridge-browser.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
           "exe: $exe"
-          & "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" /dependents $exe 2>$null
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" 2>$null | Select-Object -First 1
-          if ($vs) { & $vs /dependents $exe }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          "dumpbin: $dumpbin"
+          & $dumpbin /dependents $exe
           Get-ChildItem "$env:SystemRoot\System32\vcruntime140*.dll","$env:SystemRoot\System32\msvcp140*.dll" -ErrorAction SilentlyContinue | Select-Object Name
       - name: Launch and watch
         shell: pwsh
+        continue-on-error: true
         run: |
           $exe = @("$env:ProgramFiles\Bridge Browser\bridge-browser.exe","$env:LOCALAPPDATA\Programs\Bridge Browser\bridge-browser.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
           $p = Start-Process $exe -PassThru
