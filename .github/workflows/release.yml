@@ -25,7 +25,7 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - name: Debian package
-        run: packaging/make-deb.sh "${GITHUB_REF_NAME#v}" ${{ matrix.deb }} target/release/bridge-browser dist
+        run: packaging/make-deb.sh "$(packaging/version.sh)" ${{ matrix.deb }} target/release/bridge-browser dist
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.deb }}
@@ -43,11 +43,9 @@ jobs:
           platforms: arm
       - name: Build and package (qemu)
         # sources and cargo dirs on tmpfs: 32-bit cargo under qemu fails on the host fs's 64-bit inodes (EOVERFLOW)
-        env:
-          VER: ${{ github.ref_name }}
         run: |
           mkdir out
-          docker run --rm --platform linux/arm/v7 -e VER="${VER#v}" -v "$PWD:/src:ro" -v "$PWD/out:/out" \
+          docker run --rm --platform linux/arm/v7 -e VER="$(packaging/version.sh)" -v "$PWD:/src:ro" -v "$PWD/out:/out" \
             --tmpfs /build:exec,size=10g --tmpfs /root:exec,size=4g debian:bookworm bash -euxc '
               apt-get update
               apt-get install -y --no-install-recommends curl ca-certificates build-essential pkg-config dpkg-dev \
@@ -79,7 +77,7 @@ jobs:
           CERT_B64: ${{ secrets.WIN_CERT_PFX_B64 }}
           CERT_PASS: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $ver = (bash packaging/version.sh).Trim()
           $exe = "$PWD\target\release\bridge-browser.exe"
           $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
           function Sign($file) {
@@ -112,7 +110,7 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
       - name: Disk image
-        run: packaging/make-macos.sh "${GITHUB_REF_NAME#v}" target/release/bridge-browser dist
+        run: packaging/make-macos.sh "$(packaging/version.sh)" target/release/bridge-browser dist
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
