@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Réglages du bridge</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; }
+  h1 { font-size: 1.3rem; margin: 0 0 16px; }
+  label { display: block; font-weight: 600; margin-top: 16px; }
+  small { display: block; opacity: .7; font-weight: normal; margin-top: 2px; }
+  input, textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; margin-top: 6px; border: 1px solid #888; border-radius: 6px; background: transparent; color: inherit; }
+  textarea { min-height: 96px; font-family: ui-monospace, monospace; }
+  .row { display: flex; gap: 12px; align-items: center; margin-top: 24px; }
+  button { font: inherit; font-weight: 600; padding: 10px 24px; border: 0; border-radius: 8px; background: #185a9d; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { font-size: .95rem; }
+  .ok { color: #2e7d32; } .err { color: #c62828; }
+  code { font-size: .85rem; word-break: break-all; }
+</style></head>
+<body>
+<h1>Réglages du bridge</h1>
+
+<label>Page de départ
+  <small>Adresse ouverte au lancement (https://…). Vide = page de test intégrée. Enregistrer recharge la page tout de suite.</small>
+  <input id="url" type="url" placeholder="https://votre-application.example/">
+</label>
+
+<label>Origines autorisées à utiliser le bridge
+  <small>Une par ligne, par exemple https://cdn.example.com. L'origine de la page de départ est toujours autorisée.</small>
+  <textarea id="origins" spellcheck="false"></textarea>
+</label>
+
+<label>Dossier des fichiers (WebFS)
+  <small>Vide = dossier par défaut, indiqué ci-dessous.</small>
+  <input id="files" type="text">
+</label>
+
+<div class="row">
+  <button id="save" disabled>Enregistrer</button>
+  <span id="status"></span>
+</div>
+
+<p><small>Fichier de réglages : <code id="configPath"></code></small>
+<small>Dossier par défaut : <code id="defaultFiles"></code></small></p>
+
+<script>
+  // IPC: window.ipc.postMessage({id, name: "Settings", payload: {method, args}}); the answer comes back through __bridge.resolve.
+  var nextId = 1, pending = {};
+  window.__bridge = {
+    resolve: function (id, ok, value) {
+      var p = pending[id]; if (!p) return; delete pending[id];
+      ok ? p.resolve(value) : p.reject(new Error(value));
+    }
+  };
+  function call(method, args) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++; pending[id] = { resolve: resolve, reject: reject };
+      window.ipc.postMessage(JSON.stringify({ id: id, name: "Settings", payload: { method: method, args: args || {} } }));
+    });
+  }
+  var $ = function (id) { return document.getElementById(id); };
+  var status = $("status"), save = $("save");
+  function say(text, cls) { status.textContent = text; status.className = cls || ""; }
+
+  call("get").then(function (cfg) {
+    $("url").value = cfg.url || "";
+    $("origins").value = (cfg.origins || []).join("\n");
+    $("files").value = cfg.filesRoot || "";
+    $("configPath").textContent = cfg.configPath;
+    $("defaultFiles").textContent = cfg.defaultFilesRoot;
+    save.disabled = false;
+  }).catch(function (e) { say("Lecture impossible : " + e.message, "err"); });
+
+  save.onclick = function () {
+    save.disabled = true; say("Enregistrement…");
+    call("save", {
+      url: $("url").value.trim(),
+      origins: $("origins").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean),
+      filesRoot: $("files").value.trim()
+    }).then(function (r) {
+      say(r.navigated ? "Enregistré. Page de départ rechargée." : "Enregistré.", "ok");
+    }).catch(function (e) {
+      say("Erreur : " + e.message, "err");
+    }).finally(function () { save.disabled = false; });
+  };
+</script>
+</body></html>

@@ -4,9 +4,12 @@
 //! WebSetting), served over the webview's IPC channel instead of HTTP: no local port, no CORS, no mixed content.
 //!
 //!   bridge-browser [URL] [--kiosk]
-//! URL defaults to URL= in $KIOSK_CONF (/etc/kiosk/kiosk.conf), else the built-in test page.
-//! Only pages of the start URL's origin (plus BRIDGE_ORIGINS, comma list) may call the bridge.
+//! Start page: URL argument, else "url" in config.json (see config.rs), else the built-in test page.
+//! Only pages of the start page's origin (plus the saved origins, and BRIDGE_ORIGINS) may call the bridge.
+//! BRIDGE_DEV=1 turns on dev mode: a floating button in every page opens the native settings window.
 //! When the server cannot be reached, the built-in offline page is shown and retries by itself.
+mod config;
+
 use bridge::{files, printer_call, serial_call, transport, PrinterWatch};
 use serde_json::{json, Value};
 use std::{
@@ -17,30 +20,41 @@ use std::{
     time::Duration,
 };
 use tao::{
+    dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Fullscreen, WindowBuilder},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    window::{Fullscreen, Icon, Window, WindowBuilder},
 };
-use wry::{http::Response, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
+use wry::{http::{Request, Response}, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
 
 const SHIM: &str = include_str!("../assets/shim.js");
 const JS_BRIDGE: &str = include_str!("../assets/js_bridge.js");
 const TEST_PAGE: &str = include_str!("../assets/test.html");
 const OFFLINE_PAGE: &str = include_str!("../assets/offline.html");
+const SETTINGS_PAGE: &str = include_str!("../assets/settings.html");
 const TEST_URL: &str = "bridge://localhost/";
 const OFFLINE_URL: &str = "bridge://localhost/offline";
+const SETTINGS_URL: &str = "bridge://localhost/settings";
 
-/// Work for the UI thread: JS to run in the page, or a closure that needs the webview / a native dialog.
-enum UserEvent { Js(String), Main(Box<dyn FnOnce(&WebView) + Send>) }
+/// Work for the UI thread: JS for the page or the settings window, a closure needing the page, or a window to open.
+enum UserEvent {
+    Js(String),
+    SettingsJs(String),
+    Main(Box<dyn FnOnce(&WebView) + Send>),
+    OpenSettings,
+}
 type Proxy = EventLoopProxy<UserEvent>;
 
-/// Shared by every IPC call.
+/// Shared by every IPC call. Leaked once at startup, so threads can hold a plain reference.
 struct Ctx {
     proxy: Proxy,
+    dev: bool,                       // BRIDGE_DEV=1: floating settings button + settings window
     printers: Mutex<Option<String>>, // last printer list sent, replayed to a page that (re)loads
     generation: AtomicU64,           // bumped on every page load: ends the old page's serial listeners
-    files_root: PathBuf,
     picked: Mutex<HashSet<String>>,  // files the user chose in a native dialog: readable by WebFS
+    origins: Mutex<Vec<String>>,     // origins allowed to use the bridge (changed from the settings window)
+    files_root: Mutex<PathBuf>,      // WebFS folder (changed from the settings window)
+    config: Mutex<config::Config>,   // settings as saved
 }
 
 /// Run `f` on the UI thread (webview calls, native dialogs) and wait for its answer.
@@ -62,18 +76,35 @@ fn is_own_page(url: &str) -> bool {
     ["bridge://localhost", "http://bridge.localhost", "https://bridge.localhost"].contains(&origin_of(url).as_str())
 }
 
-fn start_url() -> String {
-    std::env::args().skip(1).find(|a| !a.starts_with("--")).or_else(|| {
-        let conf = std::env::var("KIOSK_CONF").unwrap_or_else(|_| "/etc/kiosk/kiosk.conf".into());
-        std::fs::read_to_string(conf).ok()?.lines()
-            .find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches(['"', '\'']).to_string()))
-    }).unwrap_or_else(|| TEST_URL.into())
+fn start_url(cfg: &config::Config) -> String {
+    std::env::args().skip(1).find(|a| !a.starts_with("--"))
+        .or_else(|| (!cfg.url.is_empty()).then(|| cfg.url.clone()))
+        .or_else(|| {
+            let conf = std::env::var("KIOSK_CONF").unwrap_or_else(|_| "/etc/kiosk/kiosk.conf".into());
+            std::fs::read_to_string(conf).ok()?.lines()
+                .find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().trim_matches(['"', '\'']).to_string()))
+        })
+        .unwrap_or_else(|| TEST_URL.into())
 }
 
-fn allowed_origins(start: &str) -> Vec<String> {
-    let mut v = vec![origin_of(start)];
+/// Origins allowed to call the bridge: the saved ones, the start page's origin, BRIDGE_ORIGINS (comma list).
+fn effective_origins(url: &str, saved: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = saved.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(origin_of).collect();
+    if !url.is_empty() { v.push(origin_of(url)); }
     v.extend(std::env::var("BRIDGE_ORIGINS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    v.sort();
+    v.dedup();
     v
+}
+
+fn valid_url(u: &str) -> bool {
+    u.is_empty() || ["http://", "https://", "bridge://"].iter().any(|scheme| u.starts_with(scheme))
+}
+
+fn app_icon() -> Option<Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
 /// Offline = no DNS / no TCP connection. Any HTTP answer, even an error status or a TLS problem, means the server is
@@ -152,7 +183,10 @@ fn handle(msg: &str, ctx: &'static Ctx) {
         "Serial" if payload["method"] == "listen" => serial_listen(id, payload, ctx),
         "Serial" => serial_call(payload),
         "File" if payload["method"] == "pick" => pick(ctx, args["title"].as_str().map(String::from), false),
-        "File" => files::file_call(&ctx.files_root, &ctx.picked.lock().unwrap(), payload),
+        "File" => {
+            let root = ctx.files_root.lock().unwrap().clone();
+            files::file_call(&root, &ctx.picked.lock().unwrap(), payload)
+        }
         "Camera" => match payload["method"].as_str().unwrap_or("") {
             "pickPhoto" => pick(ctx, None, true),
             // takePicture is done in the page (getUserMedia overlay, see browser-shim.js); never reaches here
@@ -161,11 +195,62 @@ fn handle(msg: &str, ctx: &'static Ctx) {
         "clearAllCache" => on_main(&ctx.proxy, |wv| wv.clear_all_browsing_data().map_err(|e| e.to_string())).and_then(|r| r).map(|_| json!(true)),
         "clearClientCertPreferences" => Ok(Value::Null),
         "handlerFoo" => Ok(json!({"bar": "bar_value", "baz": "baz_value"})), // Flutter app's test handler
+        // dev mode only: the floating button in the page asks for the settings window
+        "__openSettings" if ctx.dev => ctx.proxy.send_event(UserEvent::OpenSettings).map(|_| Value::Null).map_err(|_| "browser closing".into()),
+        "__openSettings" => Err("settings are only available in dev mode (BRIDGE_DEV=1)".into()),
         n => Err(format!("{n} is not available in this browser")),
     };
     let (ok, v) = match result { Ok(v) => (true, v), Err(e) => (false, json!(e)) };
     let _ = ctx.proxy.send_event(UserEvent::Js(format!("window.__bridge.resolve({id}, {ok}, {v})")));
 }
+
+/// Settings window calls: {id, name: "Settings", payload: {method: "get" | "save", args}}.
+fn settings_handle(msg: &str, ctx: &'static Ctx) {
+    let Ok(m) = serde_json::from_str::<Value>(msg) else { return };
+    let id = m["id"].as_u64().unwrap_or(0);
+    let (ok, v) = match settings_call(&m["payload"], ctx) { Ok(v) => (true, v), Err(e) => (false, json!(e)) };
+    let _ = ctx.proxy.send_event(UserEvent::SettingsJs(format!("window.__bridge.resolve({id}, {ok}, {v})")));
+}
+
+fn settings_call(p: &Value, ctx: &'static Ctx) -> Result<Value, String> {
+    match p["method"].as_str().unwrap_or("") {
+        "get" => {
+            let cfg = ctx.config.lock().unwrap().clone();
+            Ok(json!({
+                "url": cfg.url, "origins": cfg.origins, "filesRoot": cfg.files_root,
+                "configPath": config::path().display().to_string(),
+                "defaultFilesRoot": files::default_root().display().to_string(),
+            }))
+        }
+        "save" => {
+            let a = &p["args"];
+            let url = a["url"].as_str().unwrap_or("").trim().to_string();
+            if !valid_url(&url) { return Err("l'adresse doit commencer par http://, https:// ou bridge://".into()); }
+            let origins: Vec<String> = a["origins"].as_array()
+                .map(|v| v.iter().filter_map(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default();
+            let new = config::Config { url, origins, files_root: a["filesRoot"].as_str().unwrap_or("").trim().to_string() };
+            config::save(&new)?;
+            *ctx.origins.lock().unwrap() = effective_origins(&new.url, &new.origins);
+            *ctx.files_root.lock().unwrap() = if new.files_root.is_empty() { files::default_root() } else { PathBuf::from(&new.files_root) };
+            let prev = std::mem::replace(&mut *ctx.config.lock().unwrap(), new.clone());
+            let navigate = !new.url.is_empty() && new.url != prev.url;
+            if navigate {
+                let target = new.url.clone();
+                ctx.proxy.send_event(UserEvent::Main(Box::new(move |wv| { let _ = wv.load_url(&target); })))
+                    .map_err(|_| "browser closing".to_string())?;
+            }
+            Ok(json!({"saved": true, "navigated": navigate}))
+        }
+        m => Err(format!("unknown method {m}")),
+    }
+}
+
+/// The "name" of an IPC message.
+fn msg_name(msg: &str) -> String {
+    serde_json::from_str::<Value>(msg).ok().and_then(|m| m["name"].as_str().map(String::from)).unwrap_or_default()
+}
+
 
 /// Pushes "serial" events {id, status} / {id, data: base64} until the page goes away; reopens the port after an unplug.
 #[cfg(unix)]
@@ -209,31 +294,91 @@ fn serial_listen(id: u64, payload: &Value, ctx: &'static Ctx) -> Result<Value, S
 #[cfg(not(unix))]
 fn serial_listen(_: u64, p: &Value, _: &'static Ctx) -> Result<Value, String> { serial_call(p) }
 
+/// Serves the bridge pages: the test page, the offline page, the settings page.
+fn page_response(path: &str) -> Response<Cow<'static, [u8]>> {
+    let body = if path.starts_with("/offline") { offline_page().into_bytes() }
+        else if path.starts_with("/settings") { SETTINGS_PAGE.as_bytes().to_vec() }
+        else { TEST_PAGE.as_bytes().to_vec() };
+    Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(body)).unwrap()
+}
+
+fn build_view(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<WebView> {
+    #[cfg(not(target_os = "linux"))]
+    { builder.build(window) }
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().unwrap())
+    }
+}
+
+/// IPC from the kiosk page. The settings name is refused here: only the settings window may use it.
+fn main_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
+    move |req| {
+        let page = req.uri().to_string();
+        let msg = req.into_body();
+        if !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
+            eprintln!("ipc refused from {}", origin_of(&page));
+            return;
+        }
+        if msg_name(&msg) == "Settings" { eprintln!("settings refused from {page}"); return; }
+        std::thread::spawn(move || handle(&msg, ctx));
+    }
+}
+
+/// IPC from the settings window only (bridge://localhost/settings), and only the settings name.
+fn settings_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
+    move |req| {
+        let page = req.uri().to_string();
+        let msg = req.into_body();
+        let is_settings = ["bridge://localhost/settings", "http://bridge.localhost/settings", "https://bridge.localhost/settings"]
+            .iter().any(|s| page.starts_with(s));
+        if !is_settings || msg_name(&msg) != "Settings" { eprintln!("ipc refused from {page}"); return; }
+        std::thread::spawn(move || settings_handle(&msg, ctx));
+    }
+}
+
+fn open_settings(target: &EventLoopWindowTarget<UserEvent>, ctx: &'static Ctx) -> Result<(Window, WebView), String> {
+    let window = WindowBuilder::new()
+        .with_title("Bridge Browser - réglages")
+        .with_inner_size(LogicalSize::new(640.0, 640.0))
+        .with_window_icon(app_icon())
+        .build(target).map_err(|e| e.to_string())?;
+    let view = build_view(
+        WebViewBuilder::new()
+            .with_url(SETTINGS_URL)
+            .with_custom_protocol("bridge".into(), |_, req| page_response(req.uri().path()))
+            .with_ipc_handler(settings_ipc(ctx)),
+        &window,
+    ).map_err(|e| e.to_string())?;
+    Ok((window, view))
+}
+
 fn main() -> wry::Result<()> {
-    let url = start_url();
-    let origins = allowed_origins(&url);
+    let cfg = config::load();
+    let url = start_url(&cfg);
+    let dev = std::env::var("BRIDGE_DEV").is_ok_and(|v| v == "1");
+    let origins = effective_origins(&url, &cfg.origins);
+    let files_root = if cfg.files_root.is_empty() { files::default_root() } else { PathBuf::from(&cfg.files_root) };
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let ctx: &'static Ctx = Box::leak(Box::new(Ctx {
-        proxy: proxy.clone(), printers: Mutex::new(None), generation: AtomicU64::new(0),
-        files_root: files::default_root(), picked: Mutex::new(HashSet::new()),
+        proxy: proxy.clone(), dev, printers: Mutex::new(None), generation: AtomicU64::new(0),
+        picked: Mutex::new(HashSet::new()),
+        origins: Mutex::new(origins.clone()), files_root: Mutex::new(files_root.clone()), config: Mutex::new(cfg),
     }));
-    eprintln!("url: {url}\nallowed origins: {origins:?} (+ built-in pages)\nfiles: {}", ctx.files_root.display());
+    eprintln!("url: {url}\nallowed origins: {origins:?}\nfiles: {}\nconfig: {}\ndev mode: {dev}",
+        files_root.display(), config::path().display());
 
     // Opens at the full size of the work area (maximized); --kiosk goes full screen without a title bar.
     // Title bar colours follow the system light/dark setting (theme None = system), re-applied when it changes.
-    let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).ok().map(|i| {
-        let rgba = i.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
-    }).flatten();
     let mut window = WindowBuilder::new()
         .with_title("Bridge Browser")
         .with_maximized(true)
         .with_theme(None)
-        .with_window_icon(icon);
-    let kiosk = std::env::args().any(|a| a == "--kiosk");
-    if kiosk {
+        .with_window_icon(app_icon());
+    if std::env::args().any(|a| a == "--kiosk") {
         window = window.with_fullscreen(Some(Fullscreen::Borderless(None))).with_decorations(false);
     }
     let window = window.build(&event_loop).expect("window");
@@ -250,25 +395,22 @@ fn main() -> wry::Result<()> {
         }
     });
 
-    let (load_proxy, nav_origins) = (proxy.clone(), origins.clone());
+    let nav_proxy = proxy.clone();
     let builder = WebViewBuilder::new()
         .with_url(&url)
-        .with_initialization_script(format!("{SHIM}\n{JS_BRIDGE}"))
-        .with_custom_protocol("bridge".into(), |_, req| {
-            let page = if req.uri().path().starts_with("/offline") { offline_page() } else { TEST_PAGE.to_string() };
-            Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(page.into_bytes())).unwrap()
-        })
+        .with_initialization_script(format!("window.__BRIDGE_DEV = {dev};\n{SHIM}\n{JS_BRIDGE}"))
+        .with_custom_protocol("bridge".into(), |_, req| page_response(req.uri().path()))
         // WebCamera.takePicture uses getUserMedia in the page
         .with_permission_handler(|kind| match kind {
             PermissionKind::Camera => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
-        // each navigation to the kiosk site: if its server cannot be reached, show the offline page (it comes back by
-        // itself). Fires before the load on every OS (the page-load "Started" event only comes on success on macOS).
-        // Other sites (and their iframes on macOS/Linux, where this also fires for frames) keep the webview's own error.
+        // each navigation to a bridge-allowed site: if its server cannot be reached, show the offline page (it comes
+        // back by itself). Fires before the load on every OS (the page-load "Started" event only comes on success on
+        // macOS). Other sites (and their iframes on macOS/Linux, where this also fires for frames) keep their own error.
         .with_navigation_handler(move |page| {
-            if nav_origins.contains(&origin_of(&page)) && page.starts_with("http") {
-                let proxy = load_proxy.clone();
+            if ctx.origins.lock().unwrap().contains(&origin_of(&page)) && page.starts_with("http") {
+                let proxy = nav_proxy.clone();
                 std::thread::spawn(move || {
                     if reachable(&page) { return; }
                     let target = format!("{OFFLINE_URL}?u={}", encode_component(&page));
@@ -277,31 +419,32 @@ fn main() -> wry::Result<()> {
             }
             true
         })
-        .with_ipc_handler(move |req| {
-            let page = req.uri().to_string();
-            if !is_own_page(&page) && !origins.contains(&origin_of(&page)) {
-                eprintln!("ipc refused from {}", origin_of(&page));
-                return;
-            }
-            let msg = req.into_body();
-            std::thread::spawn(move || handle(&msg, ctx));
-        });
+        .with_ipc_handler(main_ipc(ctx));
+    let webview = build_view(builder, &window)?;
 
-    #[cfg(not(target_os = "linux"))]
-    let webview = builder.build(&window)?;
-    #[cfg(target_os = "linux")]
-    let webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        builder.build_gtk(window.default_vbox().unwrap())?
-    };
-
-    event_loop.run(move |event, _, control_flow| {
+    let mut settings: Option<(Window, WebView)> = None;
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::Js(js)) => { let _ = webview.evaluate_script(&js); }
+            Event::UserEvent(UserEvent::SettingsJs(js)) => {
+                if let Some((_, view)) = &settings { let _ = view.evaluate_script(&js); }
+            }
             Event::UserEvent(UserEvent::Main(f)) => f(&webview),
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(UserEvent::OpenSettings) => {
+                if settings.is_none() {
+                    match open_settings(target, ctx) {
+                        Ok(s) => settings = Some(s),
+                        Err(e) => eprintln!("settings window: {e}"),
+                    }
+                }
+                if let Some((w, _)) = &settings { w.set_focus(); }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                // closing the settings window only hides it; closing the browser ends the app
+                if settings.as_ref().is_some_and(|(w, _)| w.id() == window_id) { settings = None; }
+                else { *control_flow = ControlFlow::Exit; }
+            }
             Event::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => window.set_theme(None),
             _ => {}
         }
@@ -316,13 +459,21 @@ fn encode_component(s: &str) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn ipc_origin_check() {
-        let o = allowed_origins("https://example.com/kiosk?x=1");
+    fn effective_origins_are_exact_origins() {
+        let o = effective_origins("https://example.com/kiosk?x=1", &["https://cdn.example.com/".into(), " ".into()]);
         assert!(o.contains(&origin_of("https://example.com/other/page")));
+        assert!(o.contains(&"https://cdn.example.com".to_string()));
         assert!(!o.contains(&origin_of("https://example.com.evil.example/")));
         assert!(!o.contains(&origin_of("http://example.com/")), "http is another origin");
+        assert!(effective_origins("", &[]).iter().all(|x| !x.is_empty()));
         assert!(is_own_page(TEST_URL) && is_own_page("http://bridge.localhost/offline?u=x"));
         assert!(!is_own_page("https://bridge.localhost.evil.example/"));
+    }
+
+    #[test]
+    fn settings_urls_are_checked() {
+        assert!(valid_url("") && valid_url("https://a.example/") && valid_url("bridge://localhost/"));
+        assert!(!valid_url("javascript:alert(1)") && !valid_url("file:///etc/passwd") && !valid_url("ftp://x"));
     }
 
     #[test]
@@ -335,5 +486,11 @@ mod tests {
     fn unreachable_server_is_offline() {
         assert!(!reachable("http://127.0.0.1:9/"), "nothing listens on the discard port");
         assert_eq!(mime_of("Photo.JPG"), "image/jpeg");
+    }
+
+    #[test]
+    fn settings_page_is_served_and_has_its_bridge() {
+        let body = String::from_utf8(page_response("/settings").into_body().to_vec()).unwrap();
+        assert!(body.contains("window.ipc.postMessage") && body.contains("__bridge"));
     }
 }

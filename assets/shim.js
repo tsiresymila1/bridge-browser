@@ -84,7 +84,24 @@
     });
   }
 
-  function ready() { window.dispatchEvent(new Event("flutterInAppWebViewPlatformReady")); post("__ready"); }
+  // Dev mode only (BRIDGE_DEV=1): a floating button that opens the bridge's native settings window.
+  function devButton() {
+    var b = document.createElement("button");
+    b.textContent = "\u2699";
+    b.title = "Réglages du bridge (dev)";
+    b.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646;width:48px;height:48px;border-radius:24px;" +
+      "border:0;background:#185a9d;color:#fff;font-size:22px;box-shadow:0 2px 8px rgba(0,0,0,.4);cursor:pointer";
+    b.onclick = function () { post("__openSettings"); };
+    document.body.appendChild(b);
+  }
+
+  function ready() {
+    window.dispatchEvent(new Event("flutterInAppWebViewPlatformReady"));
+    post("__ready");
+    if (window.__BRIDGE_DEV) {
+      if (document.body) devButton(); else document.addEventListener("DOMContentLoaded", devButton);
+    }
+  }
   // fire after the page's inline scripts have registered their listeners (Flutter fires it once the webview is ready)
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(ready, 0); });
   else setTimeout(ready, 0);

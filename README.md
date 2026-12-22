@@ -21,7 +21,11 @@ InAppWebView host work unchanged.
 bridge-browser [URL] [--kiosk]   # or start it from the app menu / Applications / Start menu
 ```
 
-- `URL` defaults to `URL=` in `$KIOSK_CONF` (`/etc/kiosk/kiosk.conf`), else the built-in test page.
+- Start page: the `URL` argument, else `url` in `config.json`, else `URL=` in `$KIOSK_CONF`, else the built-in test page.
+- Settings file: `config.json` in the app data folder (`~/Library/Application Support/bridge-browser`,
+  `~/.local/share/bridge-browser`, `%APPDATA%\bridge-browser`); override with `BRIDGE_CONFIG`. Keys: `url`, `origins`, `filesRoot`.
+- Dev mode: set `BRIDGE_DEV=1` in the environment. Every page then shows a floating ⚙ button that opens the native
+  settings window (start page, allowed origins, files folder). Without it, neither the button nor the window exists.
 - Opens maximized to the screen's work area. `--kiosk`: full screen, no title bar.
 - The title bar follows the system light/dark setting.
 - Only pages of the start URL's origin may use the bridge. Add more with `BRIDGE_ORIGINS=https://a.example,https://b.example`.

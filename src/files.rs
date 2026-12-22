@@ -10,15 +10,20 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-/// <data dir>/bridge-browser/files, or $BRIDGE_FILES_ROOT.
-pub fn default_root() -> PathBuf {
-    if let Ok(r) = std::env::var("BRIDGE_FILES_ROOT") { return r.into(); }
+/// <data dir>/bridge-browser (config.json lives here too).
+pub fn app_data_dir() -> PathBuf {
     let env = |k| std::env::var_os(k).map(PathBuf::from);
     let home = env("HOME").unwrap_or_else(|| ".".into());
     let base = if cfg!(windows) { env("APPDATA").unwrap_or(home) }
         else if cfg!(target_os = "macos") { home.join("Library/Application Support") }
         else { env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")) };
-    base.join("bridge-browser").join("files")
+    base.join("bridge-browser")
+}
+
+/// <app data dir>/files, or $BRIDGE_FILES_ROOT.
+pub fn default_root() -> PathBuf {
+    if let Ok(r) = std::env::var("BRIDGE_FILES_ROOT") { return r.into(); }
+    app_data_dir().join("files")
 }
 
 fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
