@@ -41,33 +41,163 @@ Toutes les fonctions renvoient une **Promise**. En cas d'erreur, la Promise est 
 
 ```js
 // liste initiale, puis à chaque branchement / débranchement
-WebThermalPrinter.onPrinterFound(function (printers) {
-  // printers = [{ name, address, connectionType, isConnected }, …]
-});
+WebThermalPrinter.onPrinterFound(function (printers) { /* [{ name, address, connectionType, isConnected }] */ });
 
 WebThermalPrinter.getPrinters().then(function (printers) {
+  // p.address : "usb:0416:5011" (USB), adresse MAC (Bluetooth, Linux)
   var p = printers[0];
-  // ticket : le contenu est une chaîne JSON avec la liste "commands"
-  return WebThermalPrinter.print(p.address, JSON.stringify({
-    commands: [
-      { type: "text", data: "MAGASIN", align: "center", bold: true },
-      { type: "feed", lines: 1 },
-      { type: "row", columns: [
-          { text: "Café", width: 8, align: "left" },
-          { text: "2.50", width: 4, align: "right" } ] },
-      { type: "qrcode", data: "https://exemple.com/recu/42", size: 6 },
-      { type: "cut", mode: "partial" }
-    ]
-  }));
+  return WebThermalPrinter.print(p.address, JSON.stringify({ commands: [ /* voir ci-dessous */ ] }));
 });
 
-// imprimante réseau (IP et port)
+// imprimante réseau (IP et port, généralement 9100)
 WebThermalPrinter.printNetwork("192.168.1.50", 9100, JSON.stringify({ commands: [{ type: "text", data: "Test" }] }));
+
+// ticket de test intégré (imprime un exemple complet)
+WebThermalPrinter.test(p.address);
 ```
 
-Commandes du ticket (`commands`) : `text` (data, align, bold, underline, size), `row` (colonnes), `feed` (lines),
-`divider`, `qrcode` (data, size), `barcode` (data, format, height, width, textPos), `image` (base64, width, height),
-`raw` (bytes), `cut` (mode), `init`.
+`print`, `printNetwork` et `test` attendent le contenu **sous forme de chaîne JSON** : un objet `{ "commands": [...] }`,
+exécuté dans l'ordre. Chaque commande est un objet avec un champ `type`. Le ticket fait **80 mm (48 colonnes)**.
+
+#### Référence des commandes
+
+**`init`** : réinitialise l'imprimante (marges, style). Inutile en général : le bridge envoie déjà un reset au début du ticket.
+```json
+{ "type": "init" }
+```
+
+**`text`** : une ligne de texte. Champs de style communs à `text`, `row` et aux cellules de `row` :
+
+| Champ | Valeurs | Défaut |
+|---|---|---|
+| `data` | le texte | — |
+| `align` | `left`, `center`, `right` | `left` |
+| `bold` | `true` / `false` | `false` |
+| `underline` | `true` / `false` | `false` |
+| `reverse` | texte blanc sur fond noir, `true` / `false` | `false` |
+| `font` | `A` (normale) ou `B` (plus petite) | `A` |
+| `size` | 1 à 8 : multiplie la taille (2 = double, 3 = triple…) | `1` |
+| `encoding` | `ascii` (accents remplacés par `?`), `latin1`, `utf8` | `ascii` |
+| `codeTable` | numéro de table de caractères (ESC t n), pour les accents selon le modèle | — |
+
+```json
+{ "type": "text", "data": "MAGASIN DUPONT", "align": "center", "bold": true, "size": 2 }
+{ "type": "text", "data": "Téléphone : 0123456789", "encoding": "latin1", "align": "center" }
+```
+Pour les accents : `encoding: "latin1"` fonctionne sur la plupart des imprimantes ; sinon, essayez `codeTable`
+(l'index dépend du modèle, voir sa notice).
+
+**`row`** : plusieurs colonnes sur une même ligne (par exemple article, quantité, prix). La largeur totale est
+découpée en **12 unités** ; `width` donne le nombre d'unités de chaque colonne (1 à 12). Les colonnes doivent
+totaliser 12 pour remplir la ligne.
+```json
+{ "type": "row", "columns": [
+    { "text": "Article",  "width": 6, "align": "left",  "bold": true },
+    { "text": "Qté",      "width": 2, "align": "center", "bold": true },
+    { "text": "Prix",     "width": 4, "align": "right", "bold": true }
+] }
+{ "type": "row", "columns": [
+    { "text": "Café",     "width": 6, "align": "left" },
+    { "text": "2",        "width": 2, "align": "center" },
+    { "text": "5.00",     "width": 4, "align": "right", "size": 2 }
+] }
+```
+Chaque cellule accepte les mêmes champs de style que `text`. Une cellule peut aussi être une image, un code-barres,
+un QR code ou du raw : `"type": "image" | "barcode" | "qrcode" | "raw"` dans la cellule (mêmes champs que la commande
+correspondante). Le texte est aligné dans sa colonne selon `align`.
+
+**`feed`** : avance le papier de `lines` lignes (0 à 255, défaut 1).
+```json
+{ "type": "feed", "lines": 2 }
+```
+
+**`divider`** : une ligne pleine de caractères sur toute la largeur (48 colonnes).
+```json
+{ "type": "divider", "text": "-" }
+{ "type": "divider", "text": "=" }
+```
+`text` : le caractère répété (défaut `-`).
+
+**`qrcode`** : QR code. `data` = contenu (URL, texte), `size` = taille des modules de 1 à 8 (défaut 6).
+```json
+{ "type": "qrcode", "data": "https://exemple.com/recu/42", "size": 6 }
+```
+
+**`barcode`** : code-barres. `data` = valeur, `format` :
+
+| `format` | Usage | Exemple de `data` |
+|---|---|---|
+| `code128` (défaut) | usage général | `ABC-123` |
+| `ean13` | produits, 12 ou 13 chiffres | `123456789012` |
+| `ean8` | petits produits, 7 ou 8 chiffres | `1234567` |
+| `upca` | produits US, 11 ou 12 chiffres | `12345678901` |
+| `code39` | lettres majuscules, chiffres, `- . $ / + %` | `ABC123` |
+| `code93` | comme code39, plus dense | `ABC123` |
+
+Autres champs : `height` (hauteur en points, 1 à 255, défaut 162), `width` (épaisseur des barres, 2 à 6, défaut 3),
+`textPos` (où écrire la valeur : `below` défaut, `above`, `both`, `none`).
+```json
+{ "type": "barcode", "data": "123456789012", "format": "ean13", "height": 100, "width": 2, "textPos": "below" }
+```
+Pour `code128`, le bridge ajoute automatiquement le préfixe de jeu B si besoin.
+
+**`image`** : image en noir et blanc (logo, signature). Une seule source :
+- `base64` : `"data:image/png;base64,…"` (ou la seule partie base64) ;
+- `path` : chemin d'un fichier sur la machine ;
+- `url` : adresse d'une image (téléchargée par le bridge).
+
+Champs : `width` en points (8 à 576, défaut 384, donc la largeur du papier 80 mm est 576), `height` (optionnel : sinon proportionnel).
+```json
+{ "type": "image", "base64": "data:image/png;base64,iVBORw0KGgo…", "width": 300 }
+```
+Les images sont converties en noir et blanc : les zones claires deviennent blanches, les sombres noires. Un logo
+très détaillé peut sortir sombre : préférez un logo simple et contrasté.
+
+**`raw`** : octets bruts envoyés tels quels, pour une commande ESC/POS non prévue ici. `bytes` est une liste de :
+nombres (`27`), chaînes hexadécimales (`"0x1B"`) ou texte (`"Bonjour"`).
+```json
+{ "type": "raw", "bytes": ["0x1B", "0x45", "0x01", "Gras", "0x1B", "0x45", "0x00"] }
+```
+`0x1B 0x45 0x01` active le gras, `0x1B 0x45 0x00` le désactive. Réservé aux utilisateurs qui connaissent les codes de leur imprimante.
+
+**`cut`** : coupe le papier. Avance de 3 lignes puis coupe. `mode` : `partial` (laisse une languette) ou `full` (coupe complète, défaut).
+```json
+{ "type": "cut", "mode": "partial" }
+```
+
+#### Exemple de ticket complet
+
+```js
+var ticket = {
+  commands: [
+    { type: "text", data: "MAGASIN DUPONT", align: "center", bold: true, size: 2 },
+    { type: "text", data: "12 rue de la Paix, Paris", align: "center" },
+    { type: "feed", lines: 1 },
+    { type: "divider", text: "=" },
+    { type: "row", columns: [
+        { text: "Article", width: 6, bold: true }, { text: "Qté", width: 2, align: "center", bold: true },
+        { text: "Prix", width: 4, align: "right", bold: true } ] },
+    { type: "row", columns: [
+        { text: "Café", width: 6 }, { text: "2", width: 2, align: "center" }, { text: "5.00", width: 4, align: "right" } ] },
+    { type: "divider" },
+    { type: "text", data: "TOTAL 5.00 EUR", align: "right", bold: true },
+    { type: "feed", lines: 1 },
+    { type: "barcode", data: "123456789012", format: "ean13", height: 80 },
+    { type: "qrcode", data: "https://exemple.com/recu/42", size: 5 },
+    { type: "feed", lines: 2 },
+    { type: "cut", mode: "partial" }
+  ]
+};
+WebThermalPrinter.print(printer.address, JSON.stringify(ticket));
+```
+
+#### Conseils
+
+- Terminez toujours un ticket par `feed` puis `cut`, sinon la dernière ligne peut rester coincée dans l'imprimante.
+- Pour tester une imprimante, utilisez `WebThermalPrinter.test(address)` : il imprime un ticket d'exemple qui couvre toutes les commandes.
+- Une commande inconnue (faute de frappe dans `type`) est **ignorée sans erreur** : vérifiez le ticket imprimé.
+- Un ticket est envoyé en une fois. Si l'imprimante est débranchée pendant l'envoi, le bridge réessaie pendant 20 s,
+  puis signale l'erreur (sans réimprimer une partie déjà reçue).
 
 ### Port série
 
@@ -215,24 +345,23 @@ Le `.deb` installe une règle udev : l'utilisateur de bureau peut ouvrir les imp
 | Imprimante Bluetooth absente sous Windows/macOS | Non géré | Utiliser l'USB ou le réseau. |
 | Port série absent sous Windows | Non géré pour l'instant | Utiliser Linux ou macOS. |
 | `… is not available in this browser` | Appel d'une fonction non prise en charge | Voir la section 2 pour les fonctions disponibles. |
-| Le site ne peut pas utiliser le bridge (promesse qui ne répond jamais) | Origine non autorisée | Ajouter l'origine dans les réglages (section 3). **Attention** : l'appel reste sans réponse, c'est une limite connue. |
 | Page « Pas de connexion » | Le serveur du site est injoignable | Normal : la page revient toute seule dès que le site répond. |
 | Impression qui échoue en « usb write » après plusieurs secondes | Imprimante débranchée pendant l'envoi | Vérifier le câble et le hub USB ; le bridge réessaie 20 s avant d'échouer. |
 | Une imprimante disparaît puis réapparaît | Hub USB instable (tablettes) | Normal : l'imprimante reste affichée pendant 8 s après sa disparition. |
 | Caméra refusée | Autorisation système | macOS : Réglages Système → Confidentialité → Caméra. Windows : Paramètres → Confidentialité → Caméra. |
 | `WebFS` : « path not allowed » | Chemin avec `..` ou absolu hors dossier | Utiliser un chemin relatif (`ventes/a.txt`). |
-| Rien dans les logs | Version Windows : pas de console en release | Les messages d'erreur ne sont pas écrits dans un fichier pour l'instant (voir limites). |
+| Appel sans réponse / erreur « not allowed from … » | Origine non autorisée | Ajouter l'origine dans les réglages (section 3). Le message d'erreur est renvoyé à la page. |
 
-**Où voir les erreurs** : lancez l'app depuis un terminal (`bridge-browser`) sous macOS ou Linux pour voir les messages
-(`url:`, `allowed origins:`, `ipc refused from …`). Sous Windows, la version release n'a pas de console.
+**Où voir les erreurs** : le fichier **`bridge.log`** dans le dossier de données (même dossier que `config.json`, voir section 4).
+Il contient la page de départ, les origines, les appels refusés et les erreurs de fenêtre. Il est remis à zéro au-delà de 1 Mo.
+Sous macOS et Linux, les mêmes lignes s'affichent aussi dans le terminal.
 
 ---
 
 ## 8. Limites connues
 
 - Pas de signature de code Windows ni de notarisation macOS : des avertissements système sont normaux à l'installation.
-- Un appel refusé (origine non autorisée) n'obtient pas de réponse : la Promise reste en attente.
-- Pas de fichier de log : les erreurs ne sont visibles que dans un terminal.
+- Le journal `bridge.log` n'est pas envoyé automatiquement : il faut le récupérer sur la machine.
 - Bluetooth : Linux seulement. Port série : Linux et macOS seulement.
 - `WebSerial.listen` ne ferme pas le port côté système (il arrête seulement l'écoute côté page).
 - Pas de mise à jour automatique : il faut réinstaller la nouvelle version.
