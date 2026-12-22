@@ -1,6 +1,6 @@
 [package]
 name = "bridge-browser"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Kiosk web browser with a built-in device bridge (thermal printers, serial port, files, camera)"
 
