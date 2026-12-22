@@ -9,6 +9,7 @@
 //! BRIDGE_DEV=1 turns on dev mode: a floating button in every page opens the native settings window.
 //! When the server cannot be reached, the built-in offline page is shown and retries by itself.
 mod config;
+mod logfile;
 
 use bridge::{files, printer_call, serial_call, transport, PrinterWatch};
 use serde_json::{json, Value};
@@ -246,6 +247,14 @@ fn settings_call(p: &Value, ctx: &'static Ctx) -> Result<Value, String> {
     }
 }
 
+/// An IPC call that is not allowed: log it and answer the page with an error, so its promise does not hang.
+fn refuse(msg: &str, page: &str, to: fn(String) -> UserEvent, proxy: Proxy) {
+    let id = serde_json::from_str::<Value>(msg).ok().and_then(|m| m["id"].as_u64()).unwrap_or(0);
+    let reason = format!("not allowed from {}: add this origin in the bridge settings", origin_of(page));
+    logfile::write(&format!("ipc refused: {reason} ({page})"));
+    let _ = proxy.send_event(to(format!("window.__bridge.resolve({id}, false, {})", json!(reason))));
+}
+
 /// The "name" of an IPC message.
 fn msg_name(msg: &str) -> String {
     serde_json::from_str::<Value>(msg).ok().and_then(|m| m["name"].as_str().map(String::from)).unwrap_or_default()
@@ -319,10 +328,13 @@ fn main_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
         let page = req.uri().to_string();
         let msg = req.into_body();
         if !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
-            eprintln!("ipc refused from {}", origin_of(&page));
+            refuse(&msg, &page, UserEvent::Js, ctx.proxy.clone());
             return;
         }
-        if msg_name(&msg) == "Settings" { eprintln!("settings refused from {page}"); return; }
+        if msg_name(&msg) == "Settings" {
+            refuse(&msg, &page, UserEvent::Js, ctx.proxy.clone());
+            return;
+        }
         std::thread::spawn(move || handle(&msg, ctx));
     }
 }
@@ -334,7 +346,10 @@ fn settings_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
         let msg = req.into_body();
         let is_settings = ["bridge://localhost/settings", "http://bridge.localhost/settings", "https://bridge.localhost/settings"]
             .iter().any(|s| page.starts_with(s));
-        if !is_settings || msg_name(&msg) != "Settings" { eprintln!("ipc refused from {page}"); return; }
+        if !is_settings || msg_name(&msg) != "Settings" {
+            refuse(&msg, &page, UserEvent::SettingsJs, ctx.proxy.clone());
+            return;
+        }
         std::thread::spawn(move || settings_handle(&msg, ctx));
     }
 }
@@ -368,8 +383,8 @@ fn main() -> wry::Result<()> {
         picked: Mutex::new(HashSet::new()),
         origins: Mutex::new(origins.clone()), files_root: Mutex::new(files_root.clone()), config: Mutex::new(cfg),
     }));
-    eprintln!("url: {url}\nallowed origins: {origins:?}\nfiles: {}\nconfig: {}\ndev mode: {dev}",
-        files_root.display(), config::path().display());
+    logfile::write(&format!("url: {url}\nallowed origins: {origins:?}\nfiles: {}\nconfig: {}\ndev mode: {dev}",
+        files_root.display(), config::path().display()));
 
     // Opens at the full size of the work area (maximized); --kiosk goes full screen without a title bar.
     // Title bar colours follow the system light/dark setting (theme None = system), re-applied when it changes.
@@ -435,7 +450,7 @@ fn main() -> wry::Result<()> {
                 if settings.is_none() {
                     match open_settings(target, ctx) {
                         Ok(s) => settings = Some(s),
-                        Err(e) => eprintln!("settings window: {e}"),
+                        Err(e) => logfile::write(&format!("settings window: {e}")),
                     }
                 }
                 if let Some((w, _)) = &settings { w.set_focus(); }
