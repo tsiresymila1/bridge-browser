@@ -19,10 +19,22 @@ PrivilegesRequired=admin
 
 [Files]
 Source: "{#Source}"; DestDir: "{app}"; Flags: ignoreversion
+; Microsoft Edge WebView2 runtime (the page engine). Bundled, installed only when missing.
+Source: "webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: not WebView2Installed
 
 [Icons]
 Name: "{group}\Bridge Browser"; Filename: "{app}\bridge-browser.exe"
 Name: "{autodesktop}\Bridge Browser"; Filename: "{app}\bridge-browser.exe"
 
 [Run]
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2 Runtime..."; Flags: waituntilterminated; Check: not WebView2Installed
 Filename: "{app}\bridge-browser.exe"; Description: "Launch Bridge Browser"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function WebView2Installed: Boolean;
+var pv: String;
+begin
+  Result := (RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', pv) or
+             RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', pv))
+            and (pv <> '') and (pv <> '0.0.0.0');
+end;

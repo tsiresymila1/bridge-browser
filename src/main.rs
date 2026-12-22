@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")] // no console window in release
 //! Kiosk browser with the bridge built in: any page it shows (local or remote https) gets the same JS API as in the
 //! Flutter InAppWebView app (window.flutter_inappwebview.callHandler, WebThermalPrinter, WebSerial, WebFS, WebCamera,
 //! WebSetting), served over the webview's IPC channel instead of HTTP: no local port, no CORS, no mixed content.

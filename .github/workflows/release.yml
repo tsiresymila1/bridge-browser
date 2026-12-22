@@ -67,13 +67,38 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --release
       - run: cargo build --release
-      - name: Installer (Inno Setup)
+      - name: WebView2 runtime (bundled in the installer)
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
+          New-Item -ItemType Directory -Force packaging\webview2 | Out-Null
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile packaging\webview2\MicrosoftEdgeWebview2Setup.exe
+      - name: Sign the exe and the installer (when a certificate is configured)
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WIN_CERT_PFX_B64 }}
+          CERT_PASS: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
           $ver = "${{ github.ref_name }}".TrimStart('v')
+          $exe = "$PWD\target\release\bridge-browser.exe"
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          function Sign($file) {
+            & $signtool sign /f "$PWD\cert.pfx" /p $env:CERT_PASS /fd sha256 /tr http://timestamp.digicert.com /td sha256 /d "Bridge Browser" $file
+            if ($LASTEXITCODE -ne 0) { throw "signing failed: $file" }
+          }
+          if ($env:CERT_B64) {
+            [IO.File]::WriteAllBytes("$PWD\cert.pfx", [Convert]::FromBase64String($env:CERT_B64))
+            Sign $exe   # the installer packs the signed exe
+          } else {
+            "::warning::no WIN_CERT_PFX_B64 secret: unsigned build (SmartScreen and antivirus will warn)"
+          }
+          choco install innosetup -y --no-progress
           New-Item -ItemType Directory -Force dist | Out-Null
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$ver" "/DSource=$PWD\target\release\bridge-browser.exe" "/DOut=$PWD\dist" packaging\windows.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$ver" "/DSource=$exe" "/DOut=$PWD\dist" packaging\windows.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+          if ($env:CERT_B64) {
+            Get-ChildItem dist\*.exe | ForEach-Object { Sign $_.FullName }
+            Remove-Item "$PWD\cert.pfx"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

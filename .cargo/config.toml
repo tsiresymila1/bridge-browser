@@ -1,0 +1,4 @@
+# Windows: link the C runtime statically, so the .exe does not need the Visual C++ redistributable
+# (VCRUNTIME140.dll / msvcp140.dll are missing on a fresh PC and the app would not start).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
