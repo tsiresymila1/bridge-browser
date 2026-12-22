@@ -1,0 +1,53 @@
+name: Windows diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag to test
+        default: v0.2.0
+
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - name: Download installer
+        shell: pwsh
+        run: |
+          gh release download "${{ inputs.tag }}" -R "$env:GITHUB_REPOSITORY" -p "*windows*setup.exe" -D C:\diag
+          Get-ChildItem C:\diag
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem C:\diag -Filter *.exe | Select-Object -First 1).FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=C:\diag\setup.log" -Wait
+          Get-Content C:\diag\setup.log -ErrorAction SilentlyContinue | Select-Object -Last 15
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Bridge Browser","$env:ProgramFiles\Bridge Browser" -ErrorAction SilentlyContinue
+      - name: Dependencies (DLL imports)
+        shell: pwsh
+        run: |
+          $exe = @("$env:ProgramFiles\Bridge Browser\bridge-browser.exe","$env:LOCALAPPDATA\Programs\Bridge Browser\bridge-browser.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          "exe: $exe"
+          & "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" /dependents $exe 2>$null
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" 2>$null | Select-Object -First 1
+          if ($vs) { & $vs /dependents $exe }
+          Get-ChildItem "$env:SystemRoot\System32\vcruntime140*.dll","$env:SystemRoot\System32\msvcp140*.dll" -ErrorAction SilentlyContinue | Select-Object Name
+      - name: Launch and watch
+        shell: pwsh
+        run: |
+          $exe = @("$env:ProgramFiles\Bridge Browser\bridge-browser.exe","$env:LOCALAPPDATA\Programs\Bridge Browser\bridge-browser.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { "EXITED early with code $($p.ExitCode)" } else { "STILL RUNNING after 20s (window ok)"; Stop-Process -Id $p.Id -Force }
+          "--- WebView2 runtime registry:"
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object pv
+          "--- Application errors (last 10 min):"
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2,3; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { $_.Message.Substring(0,[Math]::Min(400,$_.Message.Length)) }
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag
+          path: C:\diag
+          if-no-files-found: ignore
