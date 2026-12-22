@@ -2,9 +2,9 @@ name: Windows diagnostic
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: release tag to test
-        default: v0.2.0
+      run_id:
+        description: id of a Release workflow run (its windows-x64 artifact is tested)
+        required: true
 
 jobs:
   diag:
@@ -13,14 +13,14 @@ jobs:
       - name: Download installer
         shell: pwsh
         run: |
-          gh release download "${{ inputs.tag }}" -R "$env:GITHUB_REPOSITORY" -p "*windows*setup.exe" -D C:\diag
-          Get-ChildItem C:\diag
+          gh run download "${{ inputs.run_id }}" -R "$env:GITHUB_REPOSITORY" -n windows-x64 -D C:\diag
+          Get-ChildItem C:\diag -Recurse
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Install silently
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem C:\diag -Filter *.exe | Select-Object -First 1).FullName
+          $setup = (Get-ChildItem C:\diag -Recurse -Filter *.exe | Select-Object -First 1).FullName
           Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=C:\diag\setup.log" -Wait
           Get-Content C:\diag\setup.log -ErrorAction SilentlyContinue | Select-Object -Last 15
           Get-ChildItem "$env:LOCALAPPDATA\Programs\Bridge Browser","$env:ProgramFiles\Bridge Browser" -ErrorAction SilentlyContinue
