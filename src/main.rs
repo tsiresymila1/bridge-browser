@@ -376,7 +376,12 @@ fn main_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
     move |req| {
         let page = req.uri().to_string();
         let msg = req.into_body();
-        if !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
+        // Any site may use the printer calls (tickets, printer list, default printer); the other calls stay
+        // limited to the allowed origins.
+        let printer_call = msg_name(&msg) == "Printer"
+            && matches!(serde_json::from_str::<Value>(&msg).ok().and_then(|m| m["payload"]["method"].as_str().map(String::from)).as_deref(),
+                Some("printDefault" | "getDefault" | "setDefault" | "get"));
+        if !printer_call && !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
             refuse(&msg, &page, UserEvent::Js, ctx.proxy.clone());
             return;
         }
