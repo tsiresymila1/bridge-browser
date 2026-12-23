@@ -322,8 +322,10 @@ ticket différent à chaque chargement, ou ne laissez pas l'utilisateur recharge
 - Il n'y a pas de limite de fréquence ni de limite de nombre de tickets. Un site autorisé ou non peut donc envoyer
   beaucoup de tickets à l'imprimante par défaut.
 - Un corps qui n'est pas un ticket valide n'imprime rien (le JSON est vérifié avant l'envoi).
-- Testé : `fetch` avec en-tête, bloc de navigation, cas sans en-tête, cas sans imprimante. **Non testé** sur une vraie
-  imprimante ni sur `XMLHttpRequest`.
+- Testé dans Chrome réel (pages de test, vrai réseau, CORS) : `fetch` avec en-tête, bloc de navigation, cas sans
+  en-tête, cas sans imprimante, autre site, modal de choix. Testé jusqu'à l'envoi des octets sur un socket réel.
+  **Non testé** : une vraie imprimante, `XMLHttpRequest`, et le refus de `setDefault` dans l'application native.
+  Procédure : `tests/manuel/SCENARIOS.md`.
 
 ## 4. Configuration
 
@@ -346,10 +348,13 @@ Contenu :
 {
   "url": "https://app.exemple.com/caisse",
   "origins": ["https://cdn.exemple.com"],
-  "filesRoot": ""
+  "filesRoot": "",
+  "printer": { "type": "network", "host": "192.168.1.50", "port": 9100 }
 }
 ```
-`filesRoot` vide = dossier par défaut `files` dans le même dossier de données. Un fichier illisible est ignoré (et signalé dans les logs).
+`filesRoot` vide = dossier par défaut `files` dans le même dossier de données. `printer` = imprimante par défaut :
+`{"type": "usb", "address": "usb:0416:5011"}`, `{"type": "bluetooth", "address": "…"}` ou `{"type": "network", "host", "port"}` ;
+`null` = aucune (la première impression demande de choisir). Un fichier illisible est ignoré (et signalé dans les logs).
 
 **Variables d'environnement** :
 
@@ -372,7 +377,8 @@ Le mode dev sert à configurer une machine sans toucher au JSON.
 1. Définir la variable `BRIDGE_DEV=1` dans l'environnement du système (ou la lancer depuis un terminal :
    `BRIDGE_DEV=1 bridge-browser`).
 2. Chaque page affiche un bouton **⚙** en bas à droite.
-3. Le clic ouvre la fenêtre **Réglages du bridge** : page de départ, origines autorisées, dossier des fichiers.
+3. Le clic ouvre la fenêtre **Réglages du bridge** : page de départ, origines autorisées, dossier des fichiers,
+   imprimante par défaut (liste des imprimantes détectées ou adresse IP) et bouton **Imprimer un test**.
 4. **Enregistrer** écrit `config.json`. Si la page de départ change, elle est rechargée tout de suite.
 
 Sans `BRIDGE_DEV=1`, ni le bouton ni la fenêtre n'existent. Une page distante ne peut pas ouvrir ni modifier les réglages :
@@ -412,6 +418,10 @@ Le `.deb` installe une règle udev : l'utilisateur de bureau peut ouvrir les imp
 | Caméra refusée | Autorisation système | macOS : Réglages Système → Confidentialité → Caméra. Windows : Paramètres → Confidentialité → Caméra. |
 | `WebFS` : « path not allowed » | Chemin avec `..` ou absolu hors dossier | Utiliser un chemin relatif (`ventes/a.txt`). |
 | Appel sans réponse / erreur « not allowed from … » | Origine non autorisée | Ajouter l'origine dans les réglages (section 3). Le message d'erreur est renvoyé à la page. |
+| Ticket `X-Printer` d'un autre site non imprimé | En-tête caché par le navigateur | Le serveur doit renvoyer `Access-Control-Expose-Headers: X-Printer`. |
+| Ticket non imprimé, aucune modal | Pas d'imprimante par défaut et réponse sans en-tête | Vérifier l'en-tête `X-Printer` ou le bloc `application/x-bridge-print+json`. |
+| « Enregistrement impossible » dans la modal | Le site n'est pas une origine autorisée (changer l'imprimante est réservé) | Ajouter le site dans les origines autorisées (réglages), ou choisir l'imprimante depuis les réglages. |
+| « Impression impossible : no-printer » | Aucune imprimante par défaut | Choisir une imprimante dans les réglages (mode dev) ou à la première impression. |
 
 **Où voir les erreurs** : le fichier **`bridge.log`** dans le dossier de données (même dossier que `config.json`, voir section 4).
 Il contient la page de départ, les origines, les appels refusés et les erreurs de fenêtre. Il est remis à zéro au-delà de 1 Mo.
@@ -427,6 +437,8 @@ Sous macOS et Linux, les mêmes lignes s'affichent aussi dans le terminal.
 - `WebSerial.listen` ne ferme pas le port côté système (il arrête seulement l'écoute côté page).
 - Pas de mise à jour automatique : il faut réinstaller la nouvelle version.
 - `clearClientCertPreferences` ne fait rien.
+- Impressions ouvertes à tous les sites, sans limite de fréquence ni de nombre de tickets (section 3 bis).
+- Le mode dev (⚙ et fenêtre réglages) n'est pas testé à l'écran dans l'application native : seule la page réglages est testée.
 
 ---
 
@@ -434,6 +446,9 @@ Sous macOS et Linux, les mêmes lignes s'affichent aussi dans le terminal.
 
 ```
 cargo test                          # tests (Linux : apt install libwebkit2gtk-4.1-dev libgtk-3-dev libudev-dev)
+python3 tests/manuel/check_pages.py # déclencheurs de tickets (Chrome headless)
+python3 tests/manuel/server.py &    # serveur de test, puis :
+pip install websocket-client && python3 tests/manuel/browser_check.py   # vraie Chrome, vraies pages (12 contrôles)
 cargo build --release
 BRIDGE_DEV=1 cargo run -- https://votre-app.exemple.com
 ```
@@ -441,6 +456,7 @@ BRIDGE_DEV=1 cargo run -- https://votre-app.exemple.com
 - `src/` : le navigateur (`main.rs`), la configuration (`config.rs`), et la bibliothèque `bridge` (imprimantes, série, fichiers).
 - `assets/` : le script injecté dans les pages (`shim.js`, `js_bridge.js`), la page de test, la page hors ligne et la page réglages.
 - `packaging/` : création des paquets (`make-macos.sh`, `make-deb.sh`, `windows.iss`).
+- `tests/manuel/` : serveur de test, contrôles Chrome et procédure de test à la main (`SCENARIOS.md`).
 - `.github/workflows/release.yml` : compile et publie. Un tag `vX.Y.Z` publie la release :
-  `git tag v0.3.1 && git push origin v0.3.1`. Un lancement manuel compile sans publier.
+  `git tag vX.Y.Z && git push origin vX.Y.Z` (mettre aussi `version` dans `Cargo.toml`). Un lancement manuel compile sans publier.
 - Signature Windows : si les secrets `WIN_CERT_PFX_B64` et `WIN_CERT_PASSWORD` sont définis, l'exe et l'installeur sont signés.
