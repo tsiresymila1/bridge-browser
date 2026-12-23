@@ -56,7 +56,6 @@ struct Ctx {
     origins: Mutex<Vec<String>>,     // origins allowed to use the bridge (changed from the settings window)
     files_root: Mutex<PathBuf>,      // WebFS folder (changed from the settings window)
     config: Mutex<config::Config>,   // settings as saved
-    tickets: Mutex<Vec<std::time::Instant>>, // times of the tickets printed recently (rate limit)
 }
 
 /// Run `f` on the UI thread (webview calls, native dialogs) and wait for its answer.
@@ -284,8 +283,7 @@ fn print_to(printer: &Value, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Default printer, used by tickets from pages (X-Printer header or bridge-print block). At most 10 tickets a minute
-/// per browser, so a page cannot flood the paper.
+/// Default printer, used by tickets from pages (X-Printer header or bridge-print block).
 fn printer_default(payload: &Value, ctx: &'static Ctx) -> Result<Value, String> {
     match payload["method"].as_str().unwrap_or("") {
         "getDefault" => Ok(ctx.config.lock().unwrap().printer.clone()),
@@ -298,13 +296,6 @@ fn printer_default(payload: &Value, ctx: &'static Ctx) -> Result<Value, String> 
             Ok(json!(true))
         }
         _ => {
-            {
-                let mut recent = ctx.tickets.lock().unwrap();
-                let now = std::time::Instant::now();
-                recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-                if recent.len() >= 10 { return Err("too many tickets in one minute".into()); }
-                recent.push(now);
-            }
             let content = payload["args"]["content"].as_str().ok_or("missing content")?;
             let printer = ctx.config.lock().unwrap().printer.clone();
             print_to(&printer, &escpos::parse(content)?)?;
@@ -440,7 +431,6 @@ fn main() -> wry::Result<()> {
         proxy: proxy.clone(), dev, printers: Mutex::new(None), generation: AtomicU64::new(0),
         picked: Mutex::new(HashSet::new()),
         origins: Mutex::new(origins.clone()), files_root: Mutex::new(files_root.clone()), config: Mutex::new(cfg),
-        tickets: Mutex::new(Vec::new()),
     }));
     logfile::write(&format!("url: {url}\nallowed origins: {origins:?}\nfiles: {}\nconfig: {}\ndev mode: {dev}",
         files_root.display(), config::path().display()));

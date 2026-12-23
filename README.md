@@ -310,8 +310,6 @@ ticket différent à chaque chargement, ou ne laissez pas l'utilisateur recharge
 
 ### Sécurité et limites
 
-- Seules les origines autorisées (section 3) peuvent déclencher une impression.
-- Au plus **10 tickets par minute**, pour qu'un site ne puisse pas vider le rouleau de papier.
 - Un corps qui n'est pas un ticket valide n'imprime rien (le JSON est vérifié avant l'envoi).
 - Testé : `fetch` avec en-tête, bloc de navigation, cas sans en-tête, cas sans imprimante. **Non testé** sur une vraie
   imprimante ni sur `XMLHttpRequest`.
