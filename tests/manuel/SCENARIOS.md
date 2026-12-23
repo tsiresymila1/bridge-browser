@@ -36,7 +36,7 @@ Après chaque impression, `/tmp/ticket.bin` doit commencer par les octets `1b 40
 |---|---|---|
 | T1 | La fenêtre s'ouvre sur la page de test | Bouton ⚙ en bas à droite ; le texte affiche « reçu … caractères » |
 | T2 | ⚙ → Imprimante : « Imprimante réseau (IP) », IP `127.0.0.1`, port `9100` → Enregistrer → « Imprimer un test » | Message « Test envoyé » ; `ticket.bin` commence par `1b 40` |
-| T3 | Page de test (`/`) : le bouton / le chargement appelle `/ticket` (en-tête X-Printer) | Un ticket de plus dans `ticket.bin`, sans fenêtre |
+| T3 | Page de test (`/`) : au chargement, elle appelle `/ticket` (en-tête X-Printer) | Un ticket de plus dans `ticket.bin`, sans fenêtre |
 | T4 | Ouvrir `http://127.0.0.1:8000/ticket-noheader` puis appeler `fetch('/ticket-noheader')` depuis la console | Rien d'imprimé |
 | T5 | Ouvrir `http://127.0.0.1:8000/nav` | Un ticket imprimé au chargement, une seule fois |
 | T6 | ⚙ → Imprimante : « — aucune — » → Enregistrer. Recharger `/`, puis `fetch('/ticket')` | Une fenêtre « Choisir l'imprimante » apparaît. Choisir « IP » `127.0.0.1` port `9100` → le ticket est imprimé et le réglage est enregistré (vérifier `/tmp/bbtest-config.json`) |
