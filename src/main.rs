@@ -558,6 +558,24 @@ mod tests {
     }
 
     #[test]
+    fn network_printer_receives_the_ticket_bytes() {
+        // a real socket: what the printer would receive on port 9100
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            std::io::Read::read_to_end(&mut conn, &mut got).unwrap();
+            got
+        });
+        let bytes = escpos::parse(r#"{"commands":[{"type":"text","data":"Hi"},{"type":"cut","mode":"partial"}]}"#).unwrap();
+        print_to(&json!({"type": "network", "host": "127.0.0.1", "port": port}), &bytes).unwrap();
+        let got = server.join().unwrap();
+        assert_eq!(got, bytes);
+        assert_eq!(&got[..2], [0x1B, 0x40], "ESC @ reset first");
+    }
+
+    #[test]
     fn tickets_need_a_default_printer() {
         let err = print_to(&Value::Null, b"x").unwrap_err();
         assert!(err.starts_with("no-printer"), "{err}");
