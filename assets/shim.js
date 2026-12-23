@@ -95,9 +95,102 @@
     document.body.appendChild(b);
   }
 
+  // ---- Tickets from the site (the bridge prints them on the default printer) ----------------------------------------
+  //  a) fetch / XMLHttpRequest response with the header  X-Printer  -> the body is the ticket JSON { "commands": [...] }
+  //  b) a page load with a script block of type application/x-bridge-print+json holding { "commands": [...] }
+  // A document's own headers are not visible to scripts, so a navigation uses (b). The page still gets its response.
+  function toast(text) {
+    var t = document.createElement("div");
+    t.textContent = text;
+    t.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483646;max-width:70vw;padding:12px 16px;" +
+      "border-radius:8px;background:#b71c1c;color:#fff;font:14px sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.4)";
+    (document.body || document.documentElement).appendChild(t);
+    setTimeout(function () { t.remove(); }, 6000);
+  }
+
+  function printTicket(text) {
+    return window.flutter_inappwebview.callHandler("Printer", { method: "printDefault", args: { content: text } })
+      .catch(function (e) {
+        if (String(e.message).indexOf("no-printer") === 0) return pickPrinter(text);
+        toast("Impression impossible : " + e.message);
+      });
+  }
+
+  // First ticket, no default printer yet: the user picks one, the choice is saved, and the ticket is printed.
+  function pickPrinter(text) {
+    var box = document.createElement("div");
+    box.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center";
+    var card = document.createElement("div");
+    card.style.cssText = "background:#fff;color:#111;font:15px sans-serif;border-radius:12px;padding:20px;width:min(440px,92vw);box-shadow:0 8px 24px rgba(0,0,0,.4)";
+    card.innerHTML = '<h2 style="margin:0 0 12px;font-size:18px">Choisir l\'imprimante</h2>' +
+      '<p style="margin:0 0 12px;color:#555">Elle sera utilisée pour les tickets suivants.</p>' +
+      '<div data-list style="display:flex;flex-direction:column;gap:8px">Recherche des imprimantes…</div>' +
+      '<hr style="margin:16px 0;border:0;border-top:1px solid #ddd">' +
+      '<div style="display:flex;gap:8px;align-items:center"><input data-host placeholder="IP (ex. 192.168.1.50)" style="flex:1;padding:8px">' +
+      '<input data-port value="9100" style="width:80px;padding:8px"></div>' +
+      '<div style="display:flex;justify-content:space-between;margin-top:16px">' +
+      '<button data-cancel style="padding:10px 16px;border:0;border-radius:8px;background:#ddd">Annuler</button>' +
+      '<button data-net style="padding:10px 16px;border:0;border-radius:8px;background:#185a9d;color:#fff">Utiliser cette IP</button></div>';
+    box.appendChild(card);
+    (document.body || document.documentElement).appendChild(box);
+    function choose(printer) {
+      return window.flutter_inappwebview.callHandler("Printer", { method: "setDefault", args: { printer: printer } })
+        .then(function () { box.remove(); return printTicket(text); });
+    }
+    card.querySelector("[data-cancel]").onclick = function () { box.remove(); };
+    card.querySelector("[data-net]").onclick = function () {
+      var host = card.querySelector("[data-host]").value.trim();
+      if (!host) return;
+      choose({ type: "network", host: host, port: parseInt(card.querySelector("[data-port]").value, 10) || 9100 });
+    };
+    WebThermalPrinter.getPrinters().then(function (list) {
+      var el = card.querySelector("[data-list]");
+      el.textContent = "";
+      if (!list.length) el.textContent = "Aucune imprimante USB ou Bluetooth détectée. Saisissez une IP ci-dessous.";
+      list.forEach(function (p) {
+        var b = document.createElement("button");
+        b.style.cssText = "padding:10px;border:1px solid #bbb;border-radius:8px;background:#fff;text-align:left;cursor:pointer";
+        b.textContent = (p.name || p.address) + " (" + p.connectionType + ")";
+        b.onclick = function () {
+          choose({ type: p.connectionType === "USB" ? "usb" : "bluetooth", address: p.address });
+        };
+        el.appendChild(b);
+      });
+    }).catch(function (e) { toast("Liste des imprimantes indisponible : " + e.message); });
+  }
+
+  if (window.fetch && !window.fetch.__bridgePrint) {
+    var origFetch = window.fetch;
+    var bridgedFetch = function () {
+      return origFetch.apply(this, arguments).then(function (res) {
+        if (res.ok && res.headers.get("x-printer") !== null) res.clone().text().then(printTicket);
+        return res;
+      });
+    };
+    bridgedFetch.__bridgePrint = true;
+    window.fetch = bridgedFetch;
+  }
+  if (window.XMLHttpRequest && !XMLHttpRequest.prototype.__bridgePrint) {
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function () {
+      var xhr = this;
+      xhr.addEventListener("load", function () {
+        if (xhr.status >= 200 && xhr.status < 300 && xhr.getResponseHeader("x-printer") !== null) printTicket(xhr.responseText);
+      });
+      return origSend.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.__bridgePrint = true;
+  }
+
+  function printPageTicket() {
+    var block = document.querySelector('script[type="application/x-bridge-print+json"]');
+    if (block) printTicket(block.textContent);
+  }
+
   function ready() {
     window.dispatchEvent(new Event("flutterInAppWebViewPlatformReady"));
     post("__ready");
+    printPageTicket();
     if (window.__BRIDGE_DEV) {
       if (document.body) devButton(); else document.addEventListener("DOMContentLoaded", devButton);
     }

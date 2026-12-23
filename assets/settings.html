@@ -34,6 +34,18 @@
   <input id="files" type="text">
 </label>
 
+<label>Imprimante par défaut
+  <small>Utilisée pour les tickets envoyés par les sites (en-tête X-Printer ou bloc bridge-print). Vide = la première fois, l'utilisateur choisit.</small>
+  <select id="printer"></select>
+</label>
+<div id="netbox" style="display:none;gap:8px;margin-top:8px">
+  <input id="host" placeholder="IP (ex. 192.168.1.50)" style="flex:1">
+  <input id="port" value="9100" style="width:90px">
+</div>
+<div class="row" style="margin-top:12px">
+  <button id="test" disabled>Imprimer un test</button>
+</div>
+
 <div class="row">
   <button id="save" disabled>Enregistrer</button>
   <span id="status"></span>
@@ -58,24 +70,56 @@
     });
   }
   var $ = function (id) { return document.getElementById(id); };
-  var status = $("status"), save = $("save");
+  var status = $("status"), save = $("save"), printerSel = $("printer"), netbox = $("netbox");
+  var NET = "__network__", NONE = "";
+  function optionValue(p) { return p && p.type === "network" ? NET : (p && p.address ? p.address : NONE); }
+  function syncNet() { netbox.style.display = printerSel.value === NET ? "flex" : "none"; }
+  printerSel.onchange = syncNet;
+  function chosenPrinter(current) {
+    var v = printerSel.value;
+    if (v === NONE) return null;
+    if (v === NET) return { type: "network", host: $("host").value.trim(), port: parseInt($("port").value, 10) || 9100 };
+    return current && current.address === v ? current : { type: current && current.type === "bluetooth" ? "bluetooth" : "usb", address: v };
+  }
   function say(text, cls) { status.textContent = text; status.className = cls || ""; }
 
-  call("get").then(function (cfg) {
+  var current = null;
+  Promise.all([call("get"), call("printers").catch(function () { return []; })]).then(function (r) {
+    var cfg = r[0], list = r[1];
     $("url").value = cfg.url || "";
     $("origins").value = (cfg.origins || []).join("\n");
     $("files").value = cfg.filesRoot || "";
     $("configPath").textContent = cfg.configPath;
     $("defaultFiles").textContent = cfg.defaultFilesRoot;
-    save.disabled = false;
+    current = cfg.printer && cfg.printer.type ? cfg.printer : null;
+    printerSel.innerHTML = "";
+    function add(value, label) { var o = document.createElement("option"); o.value = value; o.textContent = label; printerSel.appendChild(o); }
+    add(NONE, "— aucune (choix à la première impression) —");
+    list.forEach(function (p) { add(p.address, (p.name || p.address) + " (" + p.connectionType + ")"); });
+    add(NET, "Imprimante réseau (IP)");
+    if (current && current.type === "network") {
+      printerSel.value = NET; $("host").value = current.host || ""; $("port").value = current.port || 9100;
+    } else if (current) {
+      if (!list.some(function (p) { return p.address === current.address; })) add(current.address, current.address + " (absente)");
+      printerSel.value = current.address;
+    }
+    syncNet();
+    save.disabled = false; $("test").disabled = false;
   }).catch(function (e) { say("Lecture impossible : " + e.message, "err"); });
+
+  $("test").onclick = function () {
+    say("Impression du test…");
+    call("testPrinter").then(function () { say("Test envoyé.", "ok"); })
+      .catch(function (e) { say("Erreur : " + e.message, "err"); });
+  };
 
   save.onclick = function () {
     save.disabled = true; say("Enregistrement…");
     call("save", {
       url: $("url").value.trim(),
       origins: $("origins").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean),
-      filesRoot: $("files").value.trim()
+      filesRoot: $("files").value.trim(),
+      printer: chosenPrinter(current)
     }).then(function (r) {
       say(r.navigated ? "Enregistré. Page de départ rechargée." : "Enregistré.", "ok");
     }).catch(function (e) {

@@ -11,7 +11,7 @@
 mod config;
 mod logfile;
 
-use bridge::{files, printer_call, serial_call, transport, PrinterWatch};
+use bridge::{escpos, files, printer_call, serial_call, transport, PrinterWatch};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -56,6 +56,7 @@ struct Ctx {
     origins: Mutex<Vec<String>>,     // origins allowed to use the bridge (changed from the settings window)
     files_root: Mutex<PathBuf>,      // WebFS folder (changed from the settings window)
     config: Mutex<config::Config>,   // settings as saved
+    tickets: Mutex<Vec<std::time::Instant>>, // times of the tickets printed recently (rate limit)
 }
 
 /// Run `f` on the UI thread (webview calls, native dialogs) and wait for its answer.
@@ -180,6 +181,7 @@ fn handle(msg: &str, ctx: &'static Ctx) {
             return;
         }
         "__probe" => Ok(json!(args.get("url").or(payload.get("url")).and_then(Value::as_str).is_some_and(reachable))),
+        "Printer" if matches!(payload["method"].as_str(), Some("printDefault" | "getDefault" | "setDefault")) => printer_default(payload, ctx),
         "Printer" => printer_call(payload),
         "Serial" if payload["method"] == "listen" => serial_listen(id, payload, ctx),
         "Serial" => serial_call(payload),
@@ -221,7 +223,14 @@ fn settings_call(p: &Value, ctx: &'static Ctx) -> Result<Value, String> {
                 "url": cfg.url, "origins": cfg.origins, "filesRoot": cfg.files_root,
                 "configPath": config::path().display().to_string(),
                 "defaultFilesRoot": files::default_root().display().to_string(),
+                "printer": cfg.printer,
             }))
+        }
+        "printers" => Ok(Value::Array(transport::list())),
+        "testPrinter" => {
+            let printer = ctx.config.lock().unwrap().printer.clone();
+            print_to(&printer, &escpos::parse(TEST_TICKET)?)?;
+            Ok(json!(true))
         }
         "save" => {
             let a = &p["args"];
@@ -230,7 +239,8 @@ fn settings_call(p: &Value, ctx: &'static Ctx) -> Result<Value, String> {
             let origins: Vec<String> = a["origins"].as_array()
                 .map(|v| v.iter().filter_map(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
                 .unwrap_or_default();
-            let new = config::Config { url, origins, files_root: a["filesRoot"].as_str().unwrap_or("").trim().to_string() };
+            let printer = if a["printer"].is_object() { a["printer"].clone() } else { Value::Null };
+            let new = config::Config { url, origins, files_root: a["filesRoot"].as_str().unwrap_or("").trim().to_string(), printer };
             config::save(&new)?;
             *ctx.origins.lock().unwrap() = effective_origins(&new.url, &new.origins);
             *ctx.files_root.lock().unwrap() = if new.files_root.is_empty() { files::default_root() } else { PathBuf::from(&new.files_root) };
@@ -253,6 +263,54 @@ fn refuse(msg: &str, page: &str, to: fn(String) -> UserEvent, proxy: Proxy) {
     let reason = format!("not allowed from {}: add this origin in the bridge settings", origin_of(page));
     logfile::write(&format!("ipc refused: {reason} ({page})"));
     let _ = proxy.send_event(to(format!("window.__bridge.resolve({id}, false, {})", json!(reason))));
+}
+
+/// Sample ticket for the "test" button of the settings window.
+const TEST_TICKET: &str = r#"{"commands":[{"type":"text","data":"BRIDGE BROWSER","align":"center","bold":true,"size":2},{"type":"text","data":"Test d'impression","align":"center"},{"type":"feed","lines":1},{"type":"divider"},{"type":"qrcode","data":"bridge-browser","size":5},{"type":"feed","lines":2},{"type":"cut","mode":"partial"}]}"#;
+
+/// Sends bytes to a configured printer: {"type":"usb"|"bluetooth","address"} or {"type":"network","host","port"}.
+fn print_to(printer: &Value, bytes: &[u8]) -> Result<(), String> {
+    match printer["type"].as_str() {
+        Some("usb") | Some("bluetooth") => {
+            let addr = printer["address"].as_str().ok_or("printer address missing")?;
+            transport::send(addr, bytes)
+        }
+        Some("network") => {
+            let host = printer["host"].as_str().ok_or("printer host missing")?;
+            let port = printer["port"].as_u64().unwrap_or(9100) as u16;
+            transport::send_network(host, port, bytes)
+        }
+        _ => Err("no-printer: aucune imprimante par défaut".into()),
+    }
+}
+
+/// Default printer, used by tickets from pages (X-Printer header or bridge-print block). At most 10 tickets a minute
+/// per browser, so a page cannot flood the paper.
+fn printer_default(payload: &Value, ctx: &'static Ctx) -> Result<Value, String> {
+    match payload["method"].as_str().unwrap_or("") {
+        "getDefault" => Ok(ctx.config.lock().unwrap().printer.clone()),
+        "setDefault" => {
+            let printer = payload["args"]["printer"].clone();
+            if !printer.is_object() { return Err("printer must be an object".into()); }
+            let mut cfg = ctx.config.lock().unwrap();
+            cfg.printer = printer;
+            config::save(&cfg)?;
+            Ok(json!(true))
+        }
+        _ => {
+            {
+                let mut recent = ctx.tickets.lock().unwrap();
+                let now = std::time::Instant::now();
+                recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                if recent.len() >= 10 { return Err("too many tickets in one minute".into()); }
+                recent.push(now);
+            }
+            let content = payload["args"]["content"].as_str().ok_or("missing content")?;
+            let printer = ctx.config.lock().unwrap().printer.clone();
+            print_to(&printer, &escpos::parse(content)?)?;
+            Ok(json!(true))
+        }
+    }
 }
 
 /// The "name" of an IPC message.
@@ -382,6 +440,7 @@ fn main() -> wry::Result<()> {
         proxy: proxy.clone(), dev, printers: Mutex::new(None), generation: AtomicU64::new(0),
         picked: Mutex::new(HashSet::new()),
         origins: Mutex::new(origins.clone()), files_root: Mutex::new(files_root.clone()), config: Mutex::new(cfg),
+        tickets: Mutex::new(Vec::new()),
     }));
     logfile::write(&format!("url: {url}\nallowed origins: {origins:?}\nfiles: {}\nconfig: {}\ndev mode: {dev}",
         files_root.display(), config::path().display()));
@@ -501,6 +560,13 @@ mod tests {
     fn unreachable_server_is_offline() {
         assert!(!reachable("http://127.0.0.1:9/"), "nothing listens on the discard port");
         assert_eq!(mime_of("Photo.JPG"), "image/jpeg");
+    }
+
+    #[test]
+    fn tickets_need_a_default_printer() {
+        let err = print_to(&Value::Null, b"x").unwrap_err();
+        assert!(err.starts_with("no-printer"), "{err}");
+        assert!(print_to(&json!({"type": "lpt"}), b"x").unwrap_err().starts_with("no-printer"));
     }
 
     #[test]

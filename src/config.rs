@@ -3,11 +3,12 @@
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub url: String,            // page shown at start; empty = built-in test page
     pub origins: Vec<String>,   // extra origins allowed to use the bridge (the start page's origin is always allowed)
     pub files_root: String,     // folder for WebFS; empty = default
+    pub printer: Value,         // default printer: {"type":"usb"|"bluetooth","address"} or {"type":"network","host","port"}; Null = none
 }
 
 pub fn path() -> PathBuf {
@@ -25,6 +26,7 @@ fn load_from(p: &Path) -> Config {
             url: v["url"].as_str().unwrap_or("").to_string(),
             origins: v["origins"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             files_root: v["filesRoot"].as_str().unwrap_or("").to_string(),
+            printer: if v["printer"].is_object() { v["printer"].clone() } else { Value::Null },
         },
         Err(e) => {
             eprintln!("config {}: {e} (ignored)", p.display());
@@ -35,8 +37,14 @@ fn load_from(p: &Path) -> Config {
 
 fn save_to(p: &Path, c: &Config) -> Result<(), String> {
     if let Some(dir) = p.parent() { fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?; }
-    let v = json!({"url": c.url, "origins": c.origins, "filesRoot": c.files_root});
+    let v = json!({"url": c.url, "origins": c.origins, "filesRoot": c.files_root, "printer": c.printer});
     fs::write(p, serde_json::to_string_pretty(&v).unwrap_or_default()).map_err(|e| format!("save {}: {e}", p.display()))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { url: String::new(), origins: vec![], files_root: String::new(), printer: Value::Null }
+    }
 }
 
 #[cfg(test)]
@@ -48,7 +56,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bridge-config-{}", std::process::id()));
         let file = dir.join("config.json");
         assert_eq!(load_from(&file), Config::default());
-        let c = Config { url: "https://example.com/app".into(), origins: vec!["https://cdn.example.com".into()], files_root: "/tmp/x".into() };
+        let c = Config {
+            url: "https://example.com/app".into(), origins: vec!["https://cdn.example.com".into()], files_root: "/tmp/x".into(),
+            printer: json!({"type": "network", "host": "192.168.1.50", "port": 9100}),
+        };
         save_to(&file, &c).unwrap();
         assert_eq!(load_from(&file), c);
         fs::write(&file, "{ not json").unwrap();

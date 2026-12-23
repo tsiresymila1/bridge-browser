@@ -264,6 +264,58 @@ Une origine doit correspondre exactement : `https://exemple.com` ne couvre pas `
 
 ---
 
+## 3 bis. Tickets envoyés par un site (imprimante par défaut)
+
+Le site peut demander une impression **sans que l'utilisateur ait à imprimer lui-même**. Le ticket part sur l'imprimante
+par défaut du bridge. Deux façons, selon ce que votre serveur renvoie :
+
+**a) Appel `fetch` ou `XMLHttpRequest`** : la réponse porte l'en-tête `X-Printer`. Le corps est le ticket JSON.
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Printer: 1
+
+{"commands":[{"type":"text","data":"Ticket n° 42","align":"center","bold":true},{"type":"cut","mode":"partial"}]}
+```
+
+```js
+fetch("/api/encaisser", { method: "POST" }).then(function (r) { return r.json(); });
+// le bridge voit X-Printer, imprime le corps, la page reçoit la réponse normalement
+```
+
+Si le site est sur **une autre origine** que la page, le serveur doit aussi autoriser la lecture de l'en-tête :
+`Access-Control-Expose-Headers: X-Printer`. Sinon le navigateur cache l'en-tête et rien ne s'imprime.
+
+**b) Navigation (chargement d'une page)** : un document ne donne pas ses en-têtes au JavaScript. Le serveur met donc le
+ticket dans la page, dans un bloc de script de type `application/x-bridge-print+json` :
+
+```html
+<script type="application/x-bridge-print+json">
+  {"commands":[{"type":"text","data":"Ticket n° 42","align":"center","bold":true},{"type":"cut","mode":"partial"}]}
+</script>
+```
+
+Le bridge imprime le ticket une fois, au chargement de la page. Un rechargement de la page réimprime : faites générer un
+ticket différent à chaque chargement, ou ne laissez pas l'utilisateur recharger cette page.
+
+### Quelle imprimante ?
+
+- **Imprimante par défaut** : enregistrée dans `config.json` (champ `printer`) et réglable dans la fenêtre réglages
+  (mode dev, section 5). Les tickets partent sans aucun clic.
+- **Aucune imprimante par défaut** (première impression, ou après réinstallation) : une fenêtre s'ouvre et liste les
+  imprimantes USB et Bluetooth détectées, plus un champ pour une imprimante réseau (IP et port, 9100 par défaut).
+  Le choix est enregistré, et le ticket est imprimé. Annuler n'imprime rien.
+- **Imprimante absente** (débranchée, éteinte) : un message d'erreur s'affiche en bas de l'écran, rien n'est imprimé.
+
+### Sécurité et limites
+
+- Seules les origines autorisées (section 3) peuvent déclencher une impression.
+- Au plus **10 tickets par minute**, pour qu'un site ne puisse pas vider le rouleau de papier.
+- Un corps qui n'est pas un ticket valide n'imprime rien (le JSON est vérifié avant l'envoi).
+- Testé : `fetch` avec en-tête, bloc de navigation, cas sans en-tête, cas sans imprimante. **Non testé** sur une vraie
+  imprimante ni sur `XMLHttpRequest`.
+
 ## 4. Configuration
 
 **Page de départ** (ordre de priorité) :
