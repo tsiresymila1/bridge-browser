@@ -262,6 +262,11 @@ une par ligne, par exemple `https://cdn.exemple.com`. Variable d'environnement p
 
 Une origine doit correspondre exactement : `https://exemple.com` ne couvre pas `http://exemple.com` ni `https://exemple.com.evil.net`.
 
+**Exception : l'impression est ouverte à tous les sites.** Les appels suivants sont acceptés depuis **n'importe quelle
+origine** : `WebThermalPrinter.getPrinters()`, `print` (tickets), et `setDefault` (changer l'imprimante par défaut).
+Tous les autres appels (fichiers, série, caméra, cache) restent réservés aux origines autorisées.
+Voir la section 3 bis pour les risques.
+
 ---
 
 ## 3 bis. Tickets envoyés par un site (imprimante par défaut)
@@ -310,6 +315,10 @@ ticket différent à chaque chargement, ou ne laissez pas l'utilisateur recharge
 
 ### Sécurité et limites
 
+- **Risque ouvert** : n'importe quel site peut imprimer et peut changer l'imprimante par défaut, y compris pour une
+  adresse IP du réseau local. Les tickets suivants partent alors vers cette adresse, sur le port 9100 : un site
+  malveillant peut ainsi récupérer le contenu des tickets. Le bridge n'impose aucune limite de fréquence ni de destination.
+  Pour le fermer, restreindre `setDefault` aux origines autorisées ou à la page du bridge.
 - Un corps qui n'est pas un ticket valide n'imprime rien (le JSON est vérifié avant l'envoi).
 - Testé : `fetch` avec en-tête, bloc de navigation, cas sans en-tête, cas sans imprimante. **Non testé** sur une vraie
   imprimante ni sur `XMLHttpRequest`.
