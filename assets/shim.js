@@ -135,7 +135,8 @@
     (document.body || document.documentElement).appendChild(box);
     function choose(printer) {
       return window.flutter_inappwebview.callHandler("Printer", { method: "setDefault", args: { printer: printer } })
-        .then(function () { box.remove(); return printTicket(text); });
+        .then(function () { box.remove(); return printTicket(text); })
+        .catch(function (e) { toast("Enregistrement impossible : " + e.message); });
     }
     card.querySelector("[data-cancel]").onclick = function () { box.remove(); };
     card.querySelector("[data-net]").onclick = function () {

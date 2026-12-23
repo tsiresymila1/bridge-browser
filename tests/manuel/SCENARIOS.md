@@ -45,7 +45,8 @@ Après chaque impression, `/tmp/ticket.bin` doit commencer par les octets `1b 40
 | T5 | Ouvrir `http://127.0.0.1:8000/nav` | Un ticket imprimé au chargement, une seule fois |
 | T6 | ⚙ → Imprimante : « — aucune — » → Enregistrer. Recharger `/`, puis `fetch('/ticket')` | Une fenêtre « Choisir l'imprimante » apparaît. Choisir « IP » `127.0.0.1` port `9100` → le ticket est imprimé et le réglage est enregistré (vérifier `/tmp/bbtest-config.json`) |
 | T7 | Ouvrir `http://localhost:8001/` (autre site, origine non autorisée) | « reçu … » (le site lit le ticket) ; un ticket est imprimé (les impressions sont ouvertes à tous les sites) |
-| T8 | Sur `http://localhost:8001/`, appeler `WebFS.listDir("/")` depuis la console | Refusé : « not allowed from http://localhost:8001 … » (seules les impressions sont ouvertes) |
+| T8 | Sur `http://localhost:8001/`, appeler `WebFS.listDir("/")` depuis la console | Refusé : « not allowed from http://localhost:8001 … » |
+| T8b | Sur `http://localhost:8001/` (sans imprimante par défaut) : appeler `WebThermalPrinter.getPrinters()` puis `setDefault` | `getPrinters` répond la liste ; `setDefault` est refusé : « not allowed from http://localhost:8001 … » (le réglage ne change pas) |
 | T9 | ⚙ → Imprimante réseau, IP `127.0.0.1`, port `9` → « Imprimer un test » | Message d'erreur en rouge ; rien dans `ticket.bin` |
 | T10 | Lire `bridge.log` dans le dossier de données | Contient les appels refusés (T8) et les erreurs (T9) |
 

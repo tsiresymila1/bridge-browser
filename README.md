@@ -263,9 +263,10 @@ une par ligne, par exemple `https://cdn.exemple.com`. Variable d'environnement p
 Une origine doit correspondre exactement : `https://exemple.com` ne couvre pas `http://exemple.com` ni `https://exemple.com.evil.net`.
 
 **Exception : l'impression est ouverte à tous les sites.** Les appels suivants sont acceptés depuis **n'importe quelle
-origine** : `WebThermalPrinter.getPrinters()`, `print` (tickets), et `setDefault` (changer l'imprimante par défaut).
-Tous les autres appels (fichiers, série, caméra, cache) restent réservés aux origines autorisées.
-Voir la section 3 bis pour les risques.
+origine** : `WebThermalPrinter.getPrinters()` (liste des imprimantes), `print` et les tickets envoyés par les sites
+(section 3 bis).
+Restent réservés aux origines autorisées : `setDefault` (changer l'imprimante par défaut), et tous les autres appels
+(fichiers, série, caméra, cache). Un site qui n'est pas autorisé ne peut donc pas diriger les tickets vers une autre adresse.
 
 ---
 
@@ -315,10 +316,11 @@ ticket différent à chaque chargement, ou ne laissez pas l'utilisateur recharge
 
 ### Sécurité et limites
 
-- **Risque ouvert** : n'importe quel site peut imprimer et peut changer l'imprimante par défaut, y compris pour une
-  adresse IP du réseau local. Les tickets suivants partent alors vers cette adresse, sur le port 9100 : un site
-  malveillant peut ainsi récupérer le contenu des tickets. Le bridge n'impose aucune limite de fréquence ni de destination.
-  Pour le fermer, restreindre `setDefault` aux origines autorisées ou à la page du bridge.
+- N'importe quel site peut **imprimer** et lire la liste des imprimantes, mais **ne peut pas changer** l'imprimante par
+  défaut : `setDefault` est réservé aux origines autorisées. Si un site non autorisé tente de choisir l'imprimante dans
+  la modal, l'enregistrement est refusé et un message s'affiche.
+- Il n'y a pas de limite de fréquence ni de limite de nombre de tickets. Un site autorisé ou non peut donc envoyer
+  beaucoup de tickets à l'imprimante par défaut.
 - Un corps qui n'est pas un ticket valide n'imprime rien (le JSON est vérifié avant l'envoi).
 - Testé : `fetch` avec en-tête, bloc de navigation, cas sans en-tête, cas sans imprimante. **Non testé** sur une vraie
   imprimante ni sur `XMLHttpRequest`.

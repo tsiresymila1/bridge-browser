@@ -304,9 +304,19 @@ fn printer_default(payload: &Value, ctx: &'static Ctx) -> Result<Value, String> 
     }
 }
 
-/// The "name" of an IPC message.
-fn msg_name(msg: &str) -> String {
-    serde_json::from_str::<Value>(msg).ok().and_then(|m| m["name"].as_str().map(String::from)).unwrap_or_default()
+/// The "name" and the "payload.method" of an IPC message.
+fn call_of(msg: &str) -> (String, Option<String>) {
+    let m = serde_json::from_str::<Value>(msg).unwrap_or(Value::Null);
+    (m["name"].as_str().unwrap_or("").to_string(), m["payload"]["method"].as_str().map(String::from))
+}
+
+fn msg_name(msg: &str) -> String { call_of(msg).0 }
+
+/// Calls any site may make: printing, the printer list and reading the default printer. Changing the default printer
+/// (setDefault) and everything else stays limited to the allowed origins: a page must not be able to point the
+/// tickets at another address.
+fn open_to_all(name: &str, method: Option<&str>) -> bool {
+    name == "Printer" && matches!(method, Some("printDefault" | "getDefault" | "get"))
 }
 
 
@@ -376,12 +386,8 @@ fn main_ipc(ctx: &'static Ctx) -> impl Fn(Request<String>) + 'static {
     move |req| {
         let page = req.uri().to_string();
         let msg = req.into_body();
-        // Any site may use the printer calls (tickets, printer list, default printer); the other calls stay
-        // limited to the allowed origins.
-        let printer_call = msg_name(&msg) == "Printer"
-            && matches!(serde_json::from_str::<Value>(&msg).ok().and_then(|m| m["payload"]["method"].as_str().map(String::from)).as_deref(),
-                Some("printDefault" | "getDefault" | "setDefault" | "get"));
-        if !printer_call && !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
+        let (name, method) = call_of(&msg);
+        if !open_to_all(&name, method.as_deref()) && !is_own_page(&page) && !ctx.origins.lock().unwrap().contains(&origin_of(&page)) {
             refuse(&msg, &page, UserEvent::Js, ctx.proxy.clone());
             return;
         }
@@ -527,6 +533,17 @@ fn encode_component(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_printing_is_open_to_all_sites() {
+        assert!(open_to_all("Printer", Some("printDefault")));
+        assert!(open_to_all("Printer", Some("get")));
+        assert!(open_to_all("Printer", Some("getDefault")));
+        assert!(!open_to_all("Printer", Some("setDefault")), "changing the printer stays limited");
+        assert!(!open_to_all("File", Some("read")));
+        assert!(!open_to_all("Settings", Some("save")));
+        assert!(!open_to_all("Printer", None));
+    }
     #[test]
     fn effective_origins_are_exact_origins() {
         let o = effective_origins("https://example.com/kiosk?x=1", &["https://cdn.example.com/".into(), " ".into()]);
