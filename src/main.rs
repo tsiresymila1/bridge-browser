@@ -576,6 +576,14 @@ mod tests {
     }
 
     #[test]
+    fn unreachable_network_printer_is_an_error() {
+        // a port nothing listens on: the page must get an error, not a silent success
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let err = print_to(&json!({"type": "network", "host": "127.0.0.1", "port": port}), b"x").unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
     fn tickets_need_a_default_printer() {
         let err = print_to(&Value::Null, b"x").unwrap_err();
         assert!(err.starts_with("no-printer"), "{err}");

@@ -3,11 +3,15 @@
 Ce qui est testé automatiquement, à lancer avant tout test manuel :
 
 ```
-cargo test                          # inclut un vrai envoi d'octets sur un socket (imprimante réseau simulée)
-python3 tests/manuel/check_pages.py # déclencheurs de tickets dans la page (Chrome headless, vrais shim.js et js_bridge.js)
+cargo test                                  # envoi réel d'octets sur un socket, imprimante injoignable
+python3 tests/manuel/check_pages.py         # déclencheurs de tickets (Chrome headless, shim.js réel)
+python3 tests/manuel/server.py &            # serveur de test (à lancer avant le script suivant)
+python3 tests/manuel/browser_check.py       # vraie Chrome, vraies pages, vrai réseau et CORS (10 + 2 contrôles)
 ```
 
-Ce qui ne l'est pas : l'interface réelle (clic sur ⚙, fenêtre réglages, modal) et une vraie imprimante.
+`browser_check.py` remplace seulement le pont natif (`window.ipc`) par un simulateur qui enregistre chaque appel.
+Tout le reste est réel : pages, `fetch`, en-têtes, CORS, `shim.js`, `js_bridge.js`, DOM et captures d'écran.
+Il ne couvre pas : le clic réel dans la fenêtre Rust, la vérification d'origine côté Rust (T8), et une vraie imprimante.
 Ces points se testent avec les scénarios ci-dessous.
 
 ## Préparation
